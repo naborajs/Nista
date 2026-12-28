@@ -3,11 +3,17 @@ import {
   Check,
   Download,
   Film,
+  FolderOpen,
   Layers,
   Sparkles,
   User,
   X,
 } from 'lucide-react';
+import {
+  acquireBulkDownloadDirectory,
+  getRememberedFolderName,
+  isDirectoryPickerSupported,
+} from '../features/folder-writer';
 import {
   downloadSelectedBatch,
   downloadSelectedHighlight,
@@ -25,7 +31,8 @@ import {
   type SelectableMediaItem,
   type StoryItemPreview,
 } from '../features/profile-downloader';
-import { formatCompactDate } from '../shared/format';
+import { getTrackedUsersForAccount } from '../shared/autosave';
+import { formatCompactDate, getActiveIgUserIdFromCookie } from '../shared/format';
 import type { BatchDownloadItem, DownloadSettings } from '../shared/types';
 
 interface Props {
@@ -89,6 +96,13 @@ export const ProfileDownloadModal: React.FC<Props> = ({
   const [progress, setProgress] = useState<ProgressUpdate | null>(null);
   const [tab, setTab] = useState<ModalTab>('posts');
   const [asZip, setAsZip] = useState<boolean>(downloadSettings.bundleCarouselAsZip);
+  const [folderName, setFolderName] = useState<string | null>(null);
+  const canPickFolder = isDirectoryPickerSupported();
+
+  useEffect(() => {
+    if (!canPickFolder) return;
+    void getRememberedFolderName().then(setFolderName);
+  }, [canPickFolder]);
 
   const [posts, setPosts] = useState<SelectableMediaItem[] | null>(null);
   const [reels, setReels] = useState<SelectableMediaItem[] | null>(null);
@@ -101,7 +115,10 @@ export const ProfileDownloadModal: React.FC<Props> = ({
   const abortRef = useRef<AbortController | null>(null);
 
   const normalized = username.toLowerCase();
-  const isAutoSaved = downloadSettings.autoSaveStoryUsers.includes(normalized);
+  const isAutoSaved = getTrackedUsersForAccount(
+    downloadSettings,
+    getActiveIgUserIdFromCookie(),
+  ).includes(normalized);
   const effectiveSettings: DownloadSettings = { ...downloadSettings, bundleCarouselAsZip: asZip };
 
   // Resolve full profile metadata in background (DOM seed renders instantly on frame 0!)
@@ -253,6 +270,19 @@ export const ProfileDownloadModal: React.FC<Props> = ({
       onToast('Select at least one item to download.', true);
       return;
     }
+    // Acquire ONE folder picker inside the click gesture before any async fetches
+    let dirHandle: FileSystemDirectoryHandle | null = null;
+    if (!asZip && selectedFileStats.files > 1 && canPickFolder) {
+      const acquired = await acquireBulkDownloadDirectory();
+      if (acquired.status === 'cancelled') {
+        onToast('Download cancelled.');
+        return;
+      }
+      if (acquired.status === 'granted') {
+        dirHandle = acquired.handle;
+        setFolderName(acquired.handle.name);
+      }
+    }
     const controller = new AbortController();
     abortRef.current = controller;
     setBusyAction('selected');
@@ -267,11 +297,11 @@ export const ProfileDownloadModal: React.FC<Props> = ({
           (p) => setProgress(p),
           controller.signal,
         );
-        const res = await downloadSelectedBatch(items, info.username, 'highlights', asZip, (p) => setProgress(p));
+        const res = await downloadSelectedBatch(items, info.username, 'highlights', asZip, (p) => setProgress(p), dirHandle);
         onToast(res.message, !res.ok);
       } else if (tab === 'stories') {
         const picked = (stories || []).filter((s) => selectedIds.has(s.storyId));
-        const res = await downloadSelectedBatch(picked, info.username, 'stories', asZip, (p) => setProgress(p));
+        const res = await downloadSelectedBatch(picked, info.username, 'stories', asZip, (p) => setProgress(p), dirHandle);
         onToast(res.message, !res.ok);
       } else {
         const source = tab === 'posts' ? posts || [] : reels || [];
@@ -281,7 +311,7 @@ export const ProfileDownloadModal: React.FC<Props> = ({
           if (p.slides && p.slides.length > 0) expanded.push(...p.slides);
           else expanded.push(p);
         }
-        const res = await downloadSelectedBatch(expanded, info.username, tab, asZip, (p) => setProgress(p));
+        const res = await downloadSelectedBatch(expanded, info.username, tab, asZip, (p) => setProgress(p), dirHandle);
         onToast(res.message, !res.ok);
       }
     } catch (err) {
@@ -808,9 +838,21 @@ export const ProfileDownloadModal: React.FC<Props> = ({
                         onClick={async (e) => {
                           e.stopPropagation();
                           if (!info) return;
+                          let dirHandle: FileSystemDirectoryHandle | null = null;
+                          if (!asZip && canPickFolder) {
+                            const acquired = await acquireBulkDownloadDirectory();
+                            if (acquired.status === 'cancelled') {
+                              onToast('Download cancelled.');
+                              return;
+                            }
+                            if (acquired.status === 'granted') {
+                              dirHandle = acquired.handle;
+                              setFolderName(acquired.handle.name);
+                            }
+                          }
                           setBusyAction(`hl_${h.id}`);
                           try {
-                            const res = await downloadSelectedHighlight(h, info.username, effectiveSettings, (p) => setProgress(p));
+                            const res = await downloadSelectedHighlight(h, info.username, effectiveSettings, (p) => setProgress(p), undefined, dirHandle);
                             onToast(res.message, !res.ok);
                           } finally {
                             setBusyAction(null);
@@ -863,39 +905,76 @@ export const ProfileDownloadModal: React.FC<Props> = ({
           )}
 
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
-            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, background: 'var(--n-bg-active)', borderRadius: 8, padding: 3 }}>
-              <button
-                type="button"
-                onClick={() => setAsZip(true)}
-                style={{
-                  padding: '5px 10px',
-                  borderRadius: 6,
-                  border: 'none',
-                  background: asZip ? 'var(--n-text)' : 'transparent',
-                  color: asZip ? 'var(--n-bg)' : 'var(--n-muted)',
-                  fontSize: 11.5,
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                }}
-              >
-                ZIP file
-              </button>
-              <button
-                type="button"
-                onClick={() => setAsZip(false)}
-                style={{
-                  padding: '5px 10px',
-                  borderRadius: 6,
-                  border: 'none',
-                  background: !asZip ? 'var(--n-text)' : 'transparent',
-                  color: !asZip ? 'var(--n-bg)' : 'var(--n-muted)',
-                  fontSize: 11.5,
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                }}
-              >
-                Separate files
-              </button>
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, background: 'var(--n-bg-active)', borderRadius: 8, padding: 3 }}>
+                <button
+                  type="button"
+                  onClick={() => setAsZip(true)}
+                  style={{
+                    padding: '5px 10px',
+                    borderRadius: 6,
+                    border: 'none',
+                    background: asZip ? 'var(--n-text)' : 'transparent',
+                    color: asZip ? 'var(--n-bg)' : 'var(--n-muted)',
+                    fontSize: 11.5,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  ZIP file
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAsZip(false)}
+                  style={{
+                    padding: '5px 10px',
+                    borderRadius: 6,
+                    border: 'none',
+                    background: !asZip ? 'var(--n-text)' : 'transparent',
+                    color: !asZip ? 'var(--n-bg)' : 'var(--n-muted)',
+                    fontSize: 11.5,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Separate files
+                </button>
+              </div>
+              {!asZip && canPickFolder && (
+                <button
+                  type="button"
+                  title="Choose one destination folder for all bulk separate-file downloads"
+                  onClick={async () => {
+                    const res = await acquireBulkDownloadDirectory({ forcePick: true });
+                    if (res.status === 'granted') {
+                      setFolderName(res.handle.name);
+                      onToast(`Bulk download folder set to "${res.handle.name}".`);
+                    }
+                  }}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 4,
+                    padding: '5px 8px',
+                    borderRadius: 7,
+                    border: '1px solid var(--n-border)',
+                    background: 'transparent',
+                    color: 'var(--n-muted)',
+                    fontSize: 11,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                    maxWidth: 160,
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  <FolderOpen size={12} />
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    {folderName || 'Pick folder'}
+                  </span>
+                </button>
+              )}
             </div>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
