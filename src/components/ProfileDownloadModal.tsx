@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Archive,
-  Clock,
   Download,
   Film,
   Image as ImageIcon,
@@ -24,6 +23,13 @@ interface Props {
   onToggleAutoSaveUser: (username: string, enabled: boolean) => void;
   onClose: () => void;
   onToast: (msg: string, isError?: boolean) => void;
+}
+
+function fmtCount(n?: number): string {
+  if (typeof n !== 'number') return '—';
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
+  return String(n);
 }
 
 export const ProfileDownloadModal: React.FC<Props> = ({
@@ -79,7 +85,7 @@ export const ProfileDownloadModal: React.FC<Props> = ({
       onToast(res.message, !res.ok);
     } catch (err) {
       if ((err as Error).name === 'AbortError') {
-        onToast('Download cancelled.');
+        onToast('Cancelled.');
       } else {
         onToast(err instanceof Error ? err.message : 'Profile download failed.', true);
       }
@@ -90,15 +96,11 @@ export const ProfileDownloadModal: React.FC<Props> = ({
     }
   };
 
-  const cancel = () => {
-    abortRef.current?.abort();
-  };
-
   return (
     <div className="nista-drawer-backdrop" onClick={() => !busyAction && onClose()}>
       <div
-        className="nista-modal"
-        style={{ width: 'min(520px, 94vw)', height: 'auto', maxHeight: '86vh', minHeight: 0 }}
+        className="nista-modal nista-terminal-modal"
+        style={{ width: 'min(520px, 94vw)', height: 'auto', maxHeight: '88vh', minHeight: 0 }}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="nista-modal-header">
@@ -107,49 +109,78 @@ export const ProfileDownloadModal: React.FC<Props> = ({
               <img
                 src={info.hdProfilePicUrl}
                 alt={username}
-                className="nista-avatar"
-                style={{ width: 34, height: 34 }}
+                style={{ width: 36, height: 36, borderRadius: 4, objectFit: 'cover', border: '1px solid var(--n-border)' }}
               />
             ) : (
-              <span className="nista-avatar" style={{ width: 34, height: 34 }}>
+              <span
+                style={{
+                  width: 36,
+                  height: 36,
+                  borderRadius: 4,
+                  background: 'var(--n-bg-active)',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  fontWeight: 700,
+                }}
+              >
                 {username.slice(0, 1).toUpperCase()}
               </span>
             )}
             <div>
-              <div style={{ fontWeight: 700, fontSize: 14 }}>@{info?.username || username}</div>
+              <div style={{ fontWeight: 700, fontSize: 13 }}>
+                @{info?.username || username}
+                {info?.isVerified ? ' ✓' : ''}
+              </div>
               <div className="nista-muted">
-                {loadingInfo
-                  ? 'Loading profile…'
-                  : info?.isPrivate && !info.followedByViewer
-                    ? 'Private account (not followed)'
-                    : typeof info?.mediaCount === 'number'
-                      ? `${info.mediaCount} posts · Downloads/Nista/${info.username}`
-                      : `Profile downloads`}
+                {loadingInfo ? 'Loading profile…' : info?.category || (info?.isPrivate ? 'PRIVATE' : 'PUBLIC')}
               </div>
             </div>
           </div>
-          <button
-            type="button"
-            className="nista-btn"
-            onClick={onClose}
-            disabled={Boolean(busyAction)}
-            aria-label="Close"
-          >
-            <X size={15} />
+          <button type="button" className="nista-btn" onClick={onClose} disabled={Boolean(busyAction)} aria-label="Close">
+            <X size={14} />
           </button>
         </div>
 
-        <div className="nista-modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <div className="nista-modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           {loadError && (
-            <div
-              className="nista-card"
-              style={{ borderColor: 'var(--n-danger)', color: 'var(--n-danger)', marginBottom: 0 }}
-            >
+            <div className="nista-card" style={{ borderColor: 'var(--n-danger)', color: 'var(--n-danger)', marginBottom: 0 }}>
               {loadError}
             </div>
           )}
 
-          {/* Auto-save stories switch */}
+          {/* Account Details Grid */}
+          <div className="nista-terminal-grid">
+            <div className="nista-stat-box">
+              <div className="nista-stat-k">Posts</div>
+              <div className="nista-stat-v">{fmtCount(info?.mediaCount)}</div>
+            </div>
+            <div className="nista-stat-box">
+              <div className="nista-stat-k">Followers</div>
+              <div className="nista-stat-v">{fmtCount(info?.followerCount)}</div>
+            </div>
+            <div className="nista-stat-box">
+              <div className="nista-stat-k">Following</div>
+              <div className="nista-stat-v">{fmtCount(info?.followingCount)}</div>
+            </div>
+          </div>
+
+          <div className="nista-card" style={{ marginBottom: 0, display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <span className="nista-muted">USER_ID</span>
+              <span>{info?.userId || '—'}</span>
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <span className="nista-muted">DATE_JOINED</span>
+              <span>{info?.joinedDate || 'Not exposed by IG'}</span>
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <span className="nista-muted">LAST_ACTIVE</span>
+              <span>Hidden by IG (DM-only)</span>
+            </div>
+          </div>
+
+          {/* Primary Per-Account Auto-Save Stories Toggle */}
           <div
             className="nista-card"
             style={{
@@ -158,101 +189,58 @@ export const ProfileDownloadModal: React.FC<Props> = ({
               alignItems: 'center',
               justifyContent: 'space-between',
               gap: 12,
+              borderColor: isAutoSaved ? 'var(--n-text)' : 'var(--n-border)',
             }}
           >
             <div>
-              <div style={{ fontWeight: 600, fontSize: 13, display: 'flex', alignItems: 'center', gap: 6 }}>
-                <Clock size={14} /> Save stories automatically
-              </div>
-              <div className="nista-muted">
-                Saves new @{username} stories automatically to Nista/AutoStories/{normalized} (no duplicates).
-              </div>
+              <div style={{ fontWeight: 700, fontSize: 12 }}>SAVE_ALL_STORIES: {isAutoSaved ? 'ON' : 'OFF'}</div>
+              <div className="nista-muted">Silent background save · zero view sent</div>
             </div>
             <button
               type="button"
               className={`nista-switch ${isAutoSaved ? 'on' : ''}`}
               onClick={() => onToggleAutoSaveUser(normalized, !isAutoSaved)}
-              aria-label={`Auto-save stories for ${username}`}
+              aria-label={`Toggle save all stories for ${username}`}
             >
               <span className="nista-switch-thumb" />
             </button>
           </div>
 
-          {/* Action Grid */}
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-            <button
-              type="button"
-              className="nista-btn"
-              disabled={!info || Boolean(busyAction)}
-              onClick={() => void startAction('stories')}
-              style={{ justifyContent: 'flex-start', padding: '11px 12px' }}
-            >
-              <Sparkles size={15} /> All Stories
+          {/* Download Actions */}
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+            <button type="button" className="nista-btn" disabled={!info || Boolean(busyAction)} onClick={() => void startAction('stories')} style={{ justifyContent: 'flex-start', padding: '10px' }}>
+              <Sparkles size={14} /> STORIES
             </button>
-            <button
-              type="button"
-              className="nista-btn"
-              disabled={!info || Boolean(busyAction)}
-              onClick={() => void startAction('highlights')}
-              style={{ justifyContent: 'flex-start', padding: '11px 12px' }}
-            >
-              <Layers size={15} /> All Highlights
+            <button type="button" className="nista-btn" disabled={!info || Boolean(busyAction)} onClick={() => void startAction('highlights')} style={{ justifyContent: 'flex-start', padding: '10px' }}>
+              <Layers size={14} /> HIGHLIGHTS
             </button>
-            <button
-              type="button"
-              className="nista-btn"
-              disabled={!info || Boolean(busyAction)}
-              onClick={() => void startAction('photos')}
-              style={{ justifyContent: 'flex-start', padding: '11px 12px' }}
-            >
-              <ImageIcon size={15} /> All Photos
+            <button type="button" className="nista-btn" disabled={!info || Boolean(busyAction)} onClick={() => void startAction('photos')} style={{ justifyContent: 'flex-start', padding: '10px' }}>
+              <ImageIcon size={14} /> PHOTOS
             </button>
-            <button
-              type="button"
-              className="nista-btn"
-              disabled={!info || Boolean(busyAction)}
-              onClick={() => void startAction('reels')}
-              style={{ justifyContent: 'flex-start', padding: '11px 12px' }}
-            >
-              <Film size={15} /> All Reels
+            <button type="button" className="nista-btn" disabled={!info || Boolean(busyAction)} onClick={() => void startAction('reels')} style={{ justifyContent: 'flex-start', padding: '10px' }}>
+              <Film size={14} /> REELS
             </button>
-            <button
-              type="button"
-              className="nista-btn"
-              disabled={!info || Boolean(busyAction)}
-              onClick={() => void startAction('avatar')}
-              style={{ justifyContent: 'flex-start', padding: '11px 12px', gridColumn: '1 / -1' }}
-            >
-              <User size={15} /> Profile Picture (HD)
+            <button type="button" className="nista-btn" disabled={!info || Boolean(busyAction)} onClick={() => void startAction('avatar')} style={{ justifyContent: 'flex-start', padding: '10px', gridColumn: '1 / -1' }}>
+              <User size={14} /> PROFILE_PIC (HD)
             </button>
-            <button
-              type="button"
-              className="nista-btn primary"
-              disabled={!info || Boolean(busyAction)}
-              onClick={() => void startAction('everything_zip')}
-              style={{ justifyContent: 'center', padding: '11px 12px', gridColumn: '1 / -1' }}
-            >
-              <Archive size={15} /> Download Everything as ZIP
+            <button type="button" className="nista-btn primary" disabled={!info || Boolean(busyAction)} onClick={() => void startAction('everything_zip')} style={{ justifyContent: 'center', padding: '10px', gridColumn: '1 / -1' }}>
+              <Archive size={14} /> DOWNLOAD_ALL.ZIP
             </button>
           </div>
 
           {busyAction && progress && (
-            <div className="nista-card" style={{ marginBottom: 0, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+            <div className="nista-card" style={{ marginBottom: 0, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
               <div>
-                <div style={{ fontWeight: 600, fontSize: 12, display: 'flex', alignItems: 'center', gap: 6 }}>
-                  <Download size={13} /> {progress.stage}
+                <div style={{ fontWeight: 600, fontSize: 11.5, display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <Download size={12} /> {progress.stage}
                 </div>
-                <div className="nista-muted">{progress.collected} items collected</div>
+                <div className="nista-muted">{progress.collected} items</div>
               </div>
-              <button type="button" className="nista-btn danger" onClick={cancel}>
-                Cancel
+              <button type="button" className="nista-btn danger" onClick={() => abortRef.current?.abort()}>
+                STOP
               </button>
             </div>
           )}
-
-          <div className="nista-muted" style={{ textAlign: 'center' }}>
-            Paced gently to avoid rate limits · Feed batches cap at 180 items per click.
-          </div>
         </div>
       </div>
     </div>
