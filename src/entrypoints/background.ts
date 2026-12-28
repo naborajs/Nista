@@ -143,9 +143,80 @@ async function handleBatchDownload(
   return { ok: saved > 0, count: saved };
 }
 
-function updateBadge(blockedCount: number, ghostEnabled: boolean): void {
+let lastBadgeBlocked = 0;
+let lastBadgeGhost = true;
+
+function isInstagramTabUrl(url?: string): boolean {
+  if (!url) return false;
+  try {
+    const u = new URL(url);
+    return u.hostname === 'www.instagram.com' || u.hostname === 'instagram.com';
+  } catch {
+    return false;
+  }
+}
+
+function buildDimmedIconData(size: number): ImageData | null {
+  try {
+    const canvas = new OffscreenCanvas(size, size);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.clearRect(0, 0, size, size);
+    // Muted dark rounded tile
+    const pad = Math.max(1, size * 0.08);
+    const r = size * 0.22;
+    ctx.fillStyle = '#1f2023';
+    ctx.beginPath();
+    ctx.roundRect(pad, pad, size - pad * 2, size - pad * 2, r);
+    ctx.fill();
+    ctx.strokeStyle = '#3f3f46';
+    ctx.lineWidth = Math.max(1, size * 0.05);
+    ctx.stroke();
+    // Dimmed ghost glyph
+    ctx.fillStyle = '#6e6e77';
+    ctx.beginPath();
+    ctx.arc(size / 2, size * 0.44, size * 0.21, Math.PI, 0, false);
+    ctx.lineTo(size * 0.71, size * 0.74);
+    ctx.lineTo(size * 0.57, size * 0.66);
+    ctx.lineTo(size * 0.5, size * 0.74);
+    ctx.lineTo(size * 0.43, size * 0.66);
+    ctx.lineTo(size * 0.29, size * 0.74);
+    ctx.closePath();
+    ctx.fill();
+    return ctx.getImageData(0, 0, size, size);
+  } catch {
+    return null;
+  }
+}
+
+async function applyToolbarPresenceForUrl(url?: string): Promise<void> {
   if (!chrome.action) return;
-  if (!ghostEnabled) {
+  const onIg = isInstagramTabUrl(url);
+  if (onIg) {
+    void chrome.action.setIcon?.({
+      path: {
+        '16': 'icons/icon-16.png',
+        '32': 'icons/icon-32.png',
+        '48': 'icons/icon-48.png',
+        '128': 'icons/icon-128.png',
+      },
+    });
+    updateBadge(lastBadgeBlocked, lastBadgeGhost, true);
+  } else {
+    const d16 = buildDimmedIconData(16);
+    const d32 = buildDimmedIconData(32);
+    if (d16 && d32) {
+      void chrome.action.setIcon?.({ imageData: { 16: d16, 32: d32 } });
+    }
+    void chrome.action.setBadgeText({ text: '' });
+  }
+}
+
+function updateBadge(blockedCount: number, ghostEnabled: boolean, onIg = true): void {
+  lastBadgeBlocked = blockedCount;
+  lastBadgeGhost = ghostEnabled;
+  if (!chrome.action) return;
+  if (!onIg || !ghostEnabled) {
     void chrome.action.setBadgeText({ text: '' });
     return;
   }
@@ -338,14 +409,27 @@ export default defineBackground(() => {
   const initSync = async () => {
     const settings = await loadSettings();
     await syncDnrRules(settings.ghost).catch(() => false);
-    updateBadge(0, settings.ghost.enabled);
+    const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []);
+    updateBadge(0, settings.ghost.enabled, isInstagramTabUrl(activeTab?.url));
+    await applyToolbarPresenceForUrl(activeTab?.url).catch(() => {});
     await autoCaptureActiveSession().catch(() => null);
   };
 
   void initSync();
   watchSettings((next) => {
     void syncDnrRules(next.ghost).catch(() => false);
-    updateBadge(0, next.ghost.enabled);
+    void chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => {
+      updateBadge(lastBadgeBlocked, next.ghost.enabled, isInstagramTabUrl(tab?.url));
+    });
+  });
+
+  chrome.tabs?.onActivated?.addListener(({ tabId }) => {
+    void chrome.tabs.get(tabId).then((tab) => applyToolbarPresenceForUrl(tab.url)).catch(() => {});
+  });
+  chrome.tabs?.onUpdated?.addListener((_tabId, changeInfo, tab) => {
+    if (tab.active && (changeInfo.url || changeInfo.status === 'complete')) {
+      void applyToolbarPresenceForUrl(changeInfo.url || tab.url).catch(() => {});
+    }
   });
 
   chrome.cookies?.onChanged?.addListener((changeInfo) => {
