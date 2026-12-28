@@ -8,6 +8,23 @@ import type {
 import { getDb } from './db';
 
 const COOKIE_KEY_ID = 'nista_cookie_aes_gcm_v1';
+const SESSION_COOKIE_NAMES = new Set(['sessionid', 'ds_user_id', 'shbid', 'shbts', 'rur']);
+
+let vaultQueue: Promise<unknown> = Promise.resolve();
+let switchingInProgress = false;
+
+export function isCookieSwitchInProgress(): boolean {
+  return switchingInProgress;
+}
+
+function withVaultLock<T>(fn: () => Promise<T>): Promise<T> {
+  const run = vaultQueue.then(fn, fn);
+  vaultQueue = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
 
 function bytesToBase64(bytes: Uint8Array): string {
   let binary = '';
@@ -81,45 +98,91 @@ export async function getActiveUserId(): Promise<string | undefined> {
   return cookie?.value;
 }
 
-export async function listProfiles(): Promise<ProfileSummary[]> {
-  const [records, activeId] = await Promise.all([loadAllRecords(), getActiveUserId()]);
-  return records
-    .map((r) => ({
-      meta: r.meta,
-      isActive: Boolean(activeId && r.meta.id === activeId),
-    }))
-    .sort((a, b) => Number(b.isActive) - Number(a.isActive) || b.meta.lastUsedAt - a.meta.lastUsedAt);
+function isFallbackIdentifier(val?: string): boolean {
+  if (!val) return true;
+  const trimmed = val.trim();
+  return (
+    !trimmed ||
+    trimmed.toLowerCase() === 'account' ||
+    /^@?user_[0-9a-z_-]+$/i.test(trimmed) ||
+    /^ig_[0-9a-z_-]+$/i.test(trimmed)
+  );
 }
 
-export async function saveCurrentProfile(input: {
-  label?: string;
-  color?: string;
-  username?: string;
-  fullName?: string;
-  avatarUrl?: string;
-}): Promise<SavedProfileMeta> {
+function hasVerifiedUsername(val?: string): boolean {
+  return Boolean(val) && !isFallbackIdentifier(val);
+}
+
+async function upsertCurrentCookiesIntoRecords(
+  records: StoredProfileRecord[],
+  input?: {
+    label?: string;
+    color?: string;
+    username?: string;
+    fullName?: string;
+    avatarUrl?: string;
+    source?: 'api' | 'dom';
+    expectedUserId?: string;
+  },
+): Promise<{ meta: SavedProfileMeta; updated: boolean } | null> {
   const cookies = await chrome.cookies.getAll({ domain: 'instagram.com' });
   const userCookie = cookies.find((c) => c.name === 'ds_user_id');
   const sessionCookie = cookies.find((c) => c.name === 'sessionid');
   if (!userCookie?.value || !sessionCookie?.value) {
-    throw new Error('Log into an Instagram account in this browser first.');
+    return null;
   }
 
   const id = userCookie.value;
-  const records = await loadAllRecords();
+  if (input?.expectedUserId && id !== input.expectedUserId) {
+    return null;
+  }
+
   const existingIdx = records.findIndex((r) => r.meta.id === id);
   const existingRecord = existingIdx >= 0 ? records[existingIdx] : undefined;
   const prev = existingRecord?.meta;
   const now = Date.now();
   const fallbackColor = PROFILE_COLORS[records.length % PROFILE_COLORS.length] ?? '#10b981';
 
+  const isDomSource = input?.source === 'dom';
+  const prevVerified = hasVerifiedUsername(prev?.username);
+  const incomingUsername =
+    input?.username && !isFallbackIdentifier(input.username) ? input.username : undefined;
+
+  let username: string;
+  if (isDomSource && prevVerified && prev?.username) {
+    username = prev.username;
+  } else {
+    username = incomingUsername || prev?.username || input?.username || `user_${id.slice(-4)}`;
+  }
+
+  const fullName =
+    isDomSource && prev?.fullName
+      ? prev.fullName
+      : input?.fullName || prev?.fullName;
+
+  const avatarUrl =
+    isDomSource && prev?.avatarUrl
+      ? prev.avatarUrl
+      : input?.avatarUrl || prev?.avatarUrl;
+
+  let label = input?.label;
+  if (!label) {
+    if (prev?.label && !isFallbackIdentifier(prev.label) && !/^Account \d+$/.test(prev.label)) {
+      label = prev.label;
+    } else if (!isFallbackIdentifier(username)) {
+      label = `@${username}`;
+    } else {
+      label = prev?.label || `@${username}`;
+    }
+  }
+
   const meta: SavedProfileMeta = {
     id,
-    username: input.username || prev?.username || `user_${id.slice(-4)}`,
-    fullName: input.fullName || prev?.fullName,
-    avatarUrl: input.avatarUrl || prev?.avatarUrl,
-    label: input.label || prev?.label || (records.length === 0 ? 'Main' : `Account ${records.length + 1}`),
-    color: input.color || prev?.color || fallbackColor,
+    username,
+    fullName,
+    avatarUrl,
+    label,
+    color: input?.color || prev?.color || fallbackColor,
     savedAt: prev?.savedAt ?? now,
     lastUsedAt: now,
   };
@@ -132,103 +195,234 @@ export async function saveCurrentProfile(input: {
   } else {
     records.push(nextRecord);
   }
-  await saveAllRecords(records);
-  return meta;
+  return { meta, updated: true };
+}
+
+async function clearSessionCookies(): Promise<void> {
+  const existingCookies = await chrome.cookies.getAll({ domain: 'instagram.com' });
+  await Promise.all(
+    existingCookies
+      .filter((c) => SESSION_COOKIE_NAMES.has(c.name))
+      .map((c) => {
+        const host = c.domain.startsWith('.') ? c.domain.slice(1) : c.domain;
+        const url = `https://${host}${c.path || '/'}`;
+        const details: chrome.cookies.CookieDetails = {
+          url,
+          name: c.name,
+          storeId: c.storeId,
+        };
+        if (c.partitionKey) {
+          details.partitionKey = c.partitionKey;
+        }
+        return chrome.cookies.remove(details).catch(() => undefined);
+      }),
+  );
+}
+
+async function navigateIgTabsToLogin(): Promise<void> {
+  const loginUrl = 'https://www.instagram.com/accounts/login/';
+  const tabs = await chrome.tabs.query({ url: 'https://www.instagram.com/*' });
+  if (tabs.length === 0) {
+    await chrome.tabs.create({ url: loginUrl });
+    return;
+  }
+  await Promise.all(
+    tabs.map((tab) =>
+      typeof tab.id === 'number'
+        ? chrome.tabs.update(tab.id, { url: loginUrl })
+        : Promise.resolve(),
+    ),
+  );
+}
+
+export async function listProfiles(): Promise<ProfileSummary[]> {
+  const [records, activeId] = await Promise.all([loadAllRecords(), getActiveUserId()]);
+  return records
+    .map((r) => ({
+      meta: r.meta,
+      isActive: Boolean(activeId && r.meta.id === activeId),
+    }))
+    .sort((a, b) => Number(b.isActive) - Number(a.isActive) || b.meta.lastUsedAt - a.meta.lastUsedAt);
+}
+
+export async function autoCaptureCurrentProfile(hint?: {
+  username?: string;
+  fullName?: string;
+  avatarUrl?: string;
+  source?: 'api' | 'dom';
+  expectedUserId?: string;
+}): Promise<SavedProfileMeta | null> {
+  return withVaultLock(async () => {
+    if (isCookieSwitchInProgress()) return null;
+    const records = await loadAllRecords();
+    const res = await upsertCurrentCookiesIntoRecords(records, hint);
+    if (!res) return null;
+    await saveAllRecords(records);
+    return res.meta;
+  });
+}
+
+export async function saveCurrentProfile(input: {
+  label?: string;
+  color?: string;
+  username?: string;
+  fullName?: string;
+  avatarUrl?: string;
+}): Promise<SavedProfileMeta> {
+  return withVaultLock(async () => {
+    const records = await loadAllRecords();
+    const res = await upsertCurrentCookiesIntoRecords(records, input);
+    if (!res) {
+      throw new Error('Log into an Instagram account in this browser first.');
+    }
+    await saveAllRecords(records);
+    return res.meta;
+  });
 }
 
 export async function updateProfileMeta(
   profileId: string,
   patch: Partial<Pick<SavedProfileMeta, 'label' | 'color' | 'username' | 'avatarUrl'>>,
 ): Promise<void> {
-  const records = await loadAllRecords();
-  const idx = records.findIndex((r) => r.meta.id === profileId);
-  const existing = idx >= 0 ? records[idx] : undefined;
-  if (!existing) return;
-  records[idx] = {
-    cookiesEnc: existing.cookiesEnc,
-    meta: {
-      ...existing.meta,
-      ...patch,
-      username: patch.username || existing.meta.username,
-      label: patch.label || existing.meta.label,
-      color: patch.color || existing.meta.color,
-    },
-  };
-  await saveAllRecords(records);
+  return withVaultLock(async () => {
+    const records = await loadAllRecords();
+    const idx = records.findIndex((r) => r.meta.id === profileId);
+    const existing = idx >= 0 ? records[idx] : undefined;
+    if (!existing) return;
+    records[idx] = {
+      cookiesEnc: existing.cookiesEnc,
+      meta: {
+        ...existing.meta,
+        ...patch,
+        username: patch.username || existing.meta.username,
+        label: patch.label || existing.meta.label,
+        color: patch.color || existing.meta.color,
+      },
+    };
+    await saveAllRecords(records);
+  });
 }
 
 export async function deleteProfile(profileId: string): Promise<void> {
-  const records = await loadAllRecords();
-  const next = records.filter((r) => r.meta.id !== profileId);
-  await saveAllRecords(next);
+  return withVaultLock(async () => {
+    const records = await loadAllRecords();
+    const next = records.filter((r) => r.meta.id !== profileId);
+    await saveAllRecords(next);
+  });
 }
 
 export async function switchToProfile(profileId: string): Promise<SavedProfileMeta> {
-  const records = await loadAllRecords();
-  const target = records.find((r) => r.meta.id === profileId);
-  if (!target) {
-    throw new Error('Saved profile not found.');
-  }
-
-  // Backup current session first if it already exists in the vault so tokens stay fresh
-  const activeId = await getActiveUserId();
-  if (activeId && activeId !== profileId) {
-    const activeRecord = records.find((r) => r.meta.id === activeId);
-    if (activeRecord) {
-      const currentCookies = await chrome.cookies.getAll({ domain: 'instagram.com' });
-      if (currentCookies.some((c) => c.name === 'sessionid')) {
-        activeRecord.cookiesEnc = await encryptCookies(currentCookies);
-        activeRecord.meta.lastUsedAt = Date.now();
-      }
-    }
-  }
-
-  const targetCookies = await decryptCookies(target.cookiesEnc);
-  const existingCookies = await chrome.cookies.getAll({ domain: 'instagram.com' });
-
-  // Clear existing instagram.com cookies
-  await Promise.all(
-    existingCookies.map((c) => {
-      const host = c.domain.startsWith('.') ? c.domain.slice(1) : c.domain;
-      const url = `https://${host}${c.path || '/'}`;
-      return chrome.cookies.remove({ url, name: c.name, storeId: c.storeId });
-    }),
-  );
-
-  // Restore target cookies
-  for (const c of targetCookies) {
-    const host = c.domain.startsWith('.') ? c.domain.slice(1) : c.domain;
-    const details: chrome.cookies.SetDetails = {
-      url: `https://${host}${c.path || '/'}`,
-      name: c.name,
-      value: c.value,
-      path: c.path || '/',
-      secure: c.secure,
-      httpOnly: c.httpOnly,
-      sameSite: c.sameSite,
-      storeId: c.storeId,
-    };
-    if (!c.hostOnly && c.domain) {
-      details.domain = c.domain;
-    }
-    if (!c.session && typeof c.expirationDate === 'number') {
-      details.expirationDate = c.expirationDate;
-    }
+  return withVaultLock(async () => {
+    switchingInProgress = true;
     try {
-      await chrome.cookies.set(details);
-    } catch {
-      // Skip restricted/expired cookie variants cleanly
+      const records = await loadAllRecords();
+      const target = records.find((r) => r.meta.id === profileId);
+      if (!target) {
+        throw new Error('Saved profile not found.');
+      }
+
+      // Always back up / upsert the currently active session first so no logged-in account is lost
+      const activeId = await getActiveUserId();
+      if (activeId && activeId !== profileId) {
+        await upsertCurrentCookiesIntoRecords(records);
+      }
+
+      const targetCookies = await decryptCookies(target.cookiesEnc);
+      const existingCookies = await chrome.cookies.getAll({ domain: 'instagram.com' });
+
+      // Clear existing instagram.com cookies
+      await Promise.all(
+        existingCookies.map((c) => {
+          const host = c.domain.startsWith('.') ? c.domain.slice(1) : c.domain;
+          const url = `https://${host}${c.path || '/'}`;
+          const details: chrome.cookies.CookieDetails = {
+            url,
+            name: c.name,
+            storeId: c.storeId,
+          };
+          if (c.partitionKey) {
+            details.partitionKey = c.partitionKey;
+          }
+          return chrome.cookies.remove(details).catch(() => undefined);
+        }),
+      );
+
+      // Restore target cookies
+      for (const c of targetCookies) {
+        const host = c.domain.startsWith('.') ? c.domain.slice(1) : c.domain;
+        const details: chrome.cookies.SetDetails = {
+          url: `https://${host}${c.path || '/'}`,
+          name: c.name,
+          value: c.value,
+          path: c.path || '/',
+          secure: c.secure,
+          httpOnly: c.httpOnly,
+          sameSite: c.sameSite,
+          storeId: c.storeId,
+        };
+        if (!c.hostOnly && c.domain) {
+          details.domain = c.domain;
+        }
+        if (!c.session && typeof c.expirationDate === 'number') {
+          details.expirationDate = c.expirationDate;
+        }
+        if (c.partitionKey) {
+          details.partitionKey = c.partitionKey;
+        }
+        try {
+          await chrome.cookies.set(details);
+        } catch {
+          // Skip restricted/expired cookie variants cleanly
+        }
+      }
+
+      target.meta.lastUsedAt = Date.now();
+      await saveAllRecords(records);
+
+      // Reload active Instagram tabs so the switched session takes effect immediately
+      const tabs = await chrome.tabs.query({ url: 'https://www.instagram.com/*' });
+      await Promise.all(
+        tabs.map((tab) => (typeof tab.id === 'number' ? chrome.tabs.reload(tab.id) : Promise.resolve())),
+      );
+
+      return target.meta;
+    } finally {
+      switchingInProgress = false;
     }
-  }
+  });
+}
 
-  target.meta.lastUsedAt = Date.now();
-  await saveAllRecords(records);
+export async function beginAddAccountFlow(hint?: {
+  username?: string;
+  fullName?: string;
+  avatarUrl?: string;
+  source?: 'api' | 'dom';
+  expectedUserId?: string;
+}): Promise<void> {
+  return withVaultLock(async () => {
+    switchingInProgress = true;
+    try {
+      const records = await loadAllRecords();
+      const res = await upsertCurrentCookiesIntoRecords(records, hint);
+      if (res) {
+        await saveAllRecords(records);
+      }
+      await clearSessionCookies();
+      await navigateIgTabsToLogin();
+    } finally {
+      switchingInProgress = false;
+    }
+  });
+}
 
-  // Reload active Instagram tabs so the switched session takes effect immediately
-  const tabs = await chrome.tabs.query({ url: 'https://www.instagram.com/*' });
-  await Promise.all(
-    tabs.map((tab) => (typeof tab.id === 'number' ? chrome.tabs.reload(tab.id) : Promise.resolve())),
-  );
-
-  return target.meta;
+export async function logoutCurrentSession(): Promise<void> {
+  return withVaultLock(async () => {
+    switchingInProgress = true;
+    try {
+      await clearSessionCookies();
+      await navigateIgTabsToLogin();
+    } finally {
+      switchingInProgress = false;
+    }
+  });
 }
