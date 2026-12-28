@@ -51,10 +51,12 @@ const ToggleRow: React.FC<{
   </div>
 );
 
-const THEMES: Array<{ id: NistaTheme; name: string; desc: string; bg: string; fg: string }> = [
+const THEMES: Array<{ id: NistaTheme; name: string; desc: string; bg: string; fg: string; accent?: string }> = [
   { id: 'royal-dark', name: 'ROYAL DARK', desc: '#0e0e11', bg: '#0e0e11', fg: '#f5f5f7' },
   { id: 'royal-black', name: 'ROYAL BLACK', desc: '#000000', bg: '#000000', fg: '#ffffff' },
   { id: 'cream-white', name: 'CREAM WHITE', desc: '#f7f4ee', bg: '#f7f4ee', fg: '#141414' },
+  { id: 'coral-light', name: 'CORAL LIGHT', desc: '#fcfcfc', bg: '#fcfcfc', fg: '#2a373a', accent: '#ff4f64' },
+  { id: 'coral-dark', name: 'CORAL DARK', desc: '#0f1111', bg: '#0f1111', fg: '#fcfcfc', accent: '#ff4f64' },
 ];
 
 export const SettingsPanel: React.FC<Props> = ({
@@ -459,7 +461,12 @@ export const SettingsPanel: React.FC<Props> = ({
                       style={{ background: t.bg, color: t.fg }}
                       onClick={() => onUpdate({ focus: { theme: t.id } })}
                     >
-                      <div style={{ fontWeight: 700, fontSize: 11 }}>{t.name}</div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontWeight: 700, fontSize: 11 }}>
+                        {t.accent && (
+                          <span style={{ width: 8, height: 8, borderRadius: 999, background: t.accent, display: 'inline-block' }} />
+                        )}
+                        {t.name}
+                      </div>
                       <div style={{ fontSize: 9.5, opacity: 0.7 }}>{t.desc}</div>
                     </button>
                   ))}
