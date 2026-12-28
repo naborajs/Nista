@@ -2,6 +2,40 @@
 
 All notable changes to **Nista** are documented in this file.
 
+## [1.1.0] — 2026-12-29
+
+Major upgrade focused on the **standalone 2-column Nista Vault Command Center**, **0 ms Screen-Share Blur Mode**, **silent MP4 Auto-Save Stories**, **ironclad Story looping & single progress bar**, **single-folder bulk downloads**, and **2026 Instagram Web Create Post** support.
+
+### Standalone Nista Vault Command Center (A–Z Rebuild)
+- **2-column standalone app shell** with left rail navigation, live count badges, Account Scope switcher (`@active` vs `All Accounts`), live cache meter, and responsive layout across all 5 themes
+- **Overview Dashboard** with clickable KPI cards, **Critical Highlights** alerts (unsent DMs today, story unlikes, auto-save errors), **Chats with Deleted DMs**, **Top Repeat Story Viewers**, and live **Auto-Save Status**
+- **Deleted DMs grouped by chat** with thread filter pills (`@sender` / `Chat #id`, unsent & media counts), `All / Today / Text / Media` filters, inline `Copy`, `Open Chat`, and single-item delete
+- **Story Viewers Timeline + Repeat Viewers Leaderboard** ranked by stories seen, likes, and unlikes
+- **Multi-select everywhere** — checkboxes, `Select All`, and sticky action bar showing `X selected of Y` with `Copy`, `JSON`, `CSV`, `Delete (X)`, and `Clear`
+- **Preferences & Storage Inspector** — memorized last tab & account scope, live Vault toggles, IndexedDB v6 stats (`DM Messages`, `Media Blobs`, `Scheduled`, `Saved Records`), `Clear Media Cache`, RFC-4180 **CSV export**, full **JSON Backup**, and validated **JSON Import** (non-destructive merge)
+
+### Silent MP4 Auto-Save Stories & Structured Folder Hierarchy
+- **Per-account Auto-Save tracking** (`autoSaveStoryUsersByAccount` keyed by `ds_user_id`) — switching Instagram accounts isolates tracked lists and status lines completely
+- **Self-healing GraphQL `doc_id` learner** (captures live `POST /api/graphql` and `GET /graphql/query` story queries, rejects mutations & highlights, auto-runs checks when a new `doc_id` is learned)
+- **Unified background ledger** with `chrome.alarms` 10-minute polling, force-check on Instagram open, `x-ig-www-claim` sync, parent `reelUser` / `inStoryReel` harvest inheritance, and step-level diagnostics (no silent `HTTP 404`/`500` swallowing)
+- **Always saves video Stories as real `.mp4`** — `media_type === 2` videos are never downgraded to `.jpg` thumbnails; added `video_resources`, `video_url`, and `playable_url` fallbacks; defaulted `preferPhotoForMusicStories` to `false`
+- **Single-Folder Bulk Downloader & Silent Auto-Save** — File System Access API (`showDirectoryPicker`, remembered handle in `nista_fs_handles`) eliminates Brave's repeated Save As prompts for bulk downloads and writes Auto-Save stories silently into:
+  `Nista/Stories/@user/AutoSaved/`, `Nista/Highlights/@user/<Title>/`, `Nista/Posts/@user/Single/`, `Nista/Posts/@user/Carousels/<date>_<code>/`, `Nista/Reels/@user/`, `Nista/Profiles/@user/`, and `Nista/Pinned/@user/`
+- Added **Download Folder** (`CHOOSE` / `CHANGE` / `RESET`) control in **Settings → Downloads** and `Pick folder` in the Profile Download Modal
+
+### Story Looping, Single Progress Bar & Stable Carousel Video Bar
+- **Ironclad Story looping across every slide** — `MAIN`-world `HTMLMediaElement.prototype.loop` lock, capture-phase `ended` suppression, fast `50ms`/`60ms` rewind guards across all story `<video>` elements (works on 2nd/3rd slides and after clicking Like), scrub-safe dragging guard, and one-shot native `Pause` on pure photo stories
+- **Single Story progress bar** — hides Instagram's thin native Story progress line (`data-nista-story-progress="1"`) while Nista's draggable top seek bar is active at `r.top + 10px`
+- **Stable Home/Profile carousel video bar** — `pickBestHoveredVideo()` scores playing/topmost/centered videos over hidden paused `0:00`/`0:30` music `<video>` elements and anchors the bar cleanly to the bottom edge of the post card
+
+### 0 ms Screen-Share Blur Mode & 2026 Create Post
+- **0 ms anti-flash `prepaint.js`** (`runAt: 'document_start'`) applies theme, Blur Mode, chat blur, and blur density immediately from `localStorage` before Instagram paints a single frame
+- **Auto-Blur on Screen Share** (default ON) via `tabCapture` API, `MAIN`-world `navigator.mediaDevices.getDisplayMedia` hook, and `beforeprint`
+- **Cleaner sidebar UI** — removed the floating top-right Blur pill; pinned a prominent coral **`Blur Mode ON/OFF`** button at the bottom of the left rail (`Alt+Shift+B`)
+- **2026 Instagram Web `Create Post` fix** — locates Instagram's new `Create new > Post` sidebar link (`svg[aria-label="Post"]`) so creating Photos, Carousels, and Reels works cleanly even while Instagram's duplicate sidebar is hidden
+
+---
+
 ## [1.0.0] — 2026-12-28
 
 First major open-source release of **Nista — Instagram Privacy & Power Suite** for Chrome, Brave, Edge, Arc, and Vivaldi (Manifest V3).
@@ -46,7 +80,7 @@ First major open-source release of **Nista — Instagram Privacy & Power Suite**
 - **5 themes** (**Royal Dark**, **Royal Black AMOLED**, **Cream White**, **Coral Light**, **Coral Dark**), toolbar popup presets (**Basic** / **Recommended** / **Advanced**), auto-dimmed toolbar icon outside Instagram, **Reel Loop Guard**, and compact click-to-copy dates
 
 ### Screen-Share Blur Mode & Anonymous Stats
-- Pinned **Blur Mode** toggle in the left sidebar (`Alt+Shift+B`) with floating **`Turn off blur mode`** + **`⚙`** gear shortcut bar
+- Pinned **Blur Mode** toggle in the left sidebar (`Alt+Shift+B`)
 - Blurs DMs, open chats, and search names by default (`panicBlurChats: true`) — hovering temporarily unblurs only that item
 - Adjustable **Blur Density** slider (`4px–30px`)
 - **Auto-Blur on Screenshot** (`PrintScreen`, `Win+Shift+S`, `Ctrl+Shift+S`, `Cmd+Shift+3/4/5`) and **Auto-Blur on Screensaver / OS Lock** (`chrome.idle`)
