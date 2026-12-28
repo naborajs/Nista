@@ -1,18 +1,40 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Activity,
   Archive,
   Download,
   Focus,
+  FolderOpen,
   Ghost,
   Palette,
   Trash2,
   X,
 } from 'lucide-react';
 import { countActiveFeatures } from '../shared/constants';
+import {
+  countOtherTrackedAccounts,
+  formatAutoSaveStatusLine,
+  getAutoSaveStatusKey,
+  getTrackedUsersForAccount,
+  normalizeUsername,
+  setTrackedUsersForAccount,
+} from '../shared/autosave';
+import { getActiveIgUserIdFromCookie, timeAgoShort } from '../shared/format';
+import { safeSendBg } from '../shared/runtime';
+import {
+  acquireBulkDownloadDirectory,
+  clearRememberedFolder,
+  getRememberedFolderName,
+  isDirectoryPickerSupported,
+} from '../features/folder-writer';
 import { checkAutoSaveStoriesForUsers } from '../features/profile-downloader';
 import { clearStoryViewers } from '../storage/db';
-import type { NistaSettings, NistaTheme } from '../shared/types';
+import type {
+  AutoSaveAccountStatus,
+  AutoSavedStoryRecord,
+  NistaSettings,
+  NistaTheme,
+} from '../shared/types';
 import type { SettingsPatch } from '../storage/settings';
 
 type FolderKey = 'ghost' | 'focus' | 'downloads' | 'vault' | 'appearance';
@@ -70,7 +92,32 @@ export const SettingsPanel: React.FC<Props> = ({
   const [newAutoUser, setNewAutoUser] = useState('');
   const [checkingStories, setCheckingStories] = useState(false);
   const [statusLine, setStatusLine] = useState<string | null>(null);
+  const [savedFolder, setSavedFolder] = useState<string | null>(null);
+  const [autoStatuses, setAutoStatuses] = useState<Record<string, AutoSaveAccountStatus>>({});
+  const [autoSavedRows, setAutoSavedRows] = useState<AutoSavedStoryRecord[]>([]);
+  const canPickFolder = isDirectoryPickerSupported();
   const counts = countActiveFeatures(settings);
+
+  const loadAutoSaveStatus = () => {
+    void safeSendBg<{
+      ok: boolean;
+      statuses?: Record<string, AutoSaveAccountStatus>;
+      saved?: AutoSavedStoryRecord[];
+    }>({ type: 'NISTA_AUTOSAVE_STATUS' }).then((res) => {
+      if (res?.ok) {
+        if (res.statuses) setAutoStatuses(res.statuses);
+        if (res.saved) setAutoSavedRows(res.saved);
+      }
+    });
+  };
+
+  useEffect(() => {
+    if (canPickFolder) void getRememberedFolderName().then(setSavedFolder);
+    loadAutoSaveStatus();
+    const onUpdated = () => loadAutoSaveStatus();
+    window.addEventListener('nista:autosave-updated', onUpdated);
+    return () => window.removeEventListener('nista:autosave-updated', onUpdated);
+  }, [canPickFolder]);
 
   const folders: Array<{ id: FolderKey; label: string; icon: React.ReactNode }> = [
     { id: 'ghost', label: 'GHOST', icon: <Ghost size={13} /> },
@@ -327,8 +374,14 @@ export const SettingsPanel: React.FC<Props> = ({
                   />
                 </div>
                 <ToggleRow
+                  title="Auto-Blur on Screen Share"
+                  info="ON by default. Automatically turns on Blur Mode when browser tab capture (chrome.tabCapture) or getDisplayMedia screen sharing starts on Instagram. Toggle off from the sidebar Blur Mode button or Alt+Shift+B. Note: Chrome does not expose desktop Zoom/Discord or other-tab Meet shares to extensions — press Alt+Shift+B before sharing there."
+                  value={settings.focus.autoBlurOnScreenShare !== false}
+                  onChange={(v) => onUpdate({ focus: { autoBlurOnScreenShare: v } })}
+                />
+                <ToggleRow
                   title="Auto-Blur on Screenshot"
-                  info="Automatically enables Blur Mode if PrintScreen, Win+Shift+S, Ctrl+Shift+S, or Cmd+Shift+3/4/5 is pressed. Shows a one-click Turn off blur button."
+                  info="Automatically enables Blur Mode if PrintScreen, Win+Shift+S, Ctrl+Shift+S, Cmd+Shift+3/4/5, or Print preview is triggered. Shows a one-click Turn off blur button."
                   value={settings.focus.autoBlurOnScreenshot !== false}
                   onChange={(v) => onUpdate({ focus: { autoBlurOnScreenshot: v } })}
                 />
@@ -343,6 +396,55 @@ export const SettingsPanel: React.FC<Props> = ({
 
             {folder === 'downloads' && (
               <>
+                <div className="nista-card" style={{ marginBottom: 10 }}>
+                  <div className="nista-row" style={{ padding: '4px 0' }}>
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                      <FolderOpen size={14} />
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ display: 'inline-flex', alignItems: 'center' }}>
+                          <span style={{ fontWeight: 600, fontSize: 12.5 }}>Download Folder</span>
+                          <span className="nista-help-wrap" tabIndex={0}>
+                            <button type="button" className="nista-help-btn" aria-label="About Download Folder">?</button>
+                            <span className="nista-help-tip">Pick one folder once (e.g. Downloads/Nista) for 100% silent Auto-Save & bulk downloads — bypasses Brave's "Ask where to save each file" dialog. Subfolders: Stories/@user/AutoSaved/, Posts/@user/, Reels/@user/, Highlights/@user/.</span>
+                          </span>
+                        </div>
+                        <div className="nista-muted" style={{ fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {savedFolder ? `${savedFolder}/ (silent auto-save active)` : 'Downloads/Nista/ — choose folder for silent auto-save'}
+                        </div>
+                      </div>
+                    </div>
+                    {canPickFolder && (
+                      <div style={{ display: 'inline-flex', gap: 6, flexShrink: 0 }}>
+                        <button
+                          type="button"
+                          className="nista-btn"
+                          onClick={async () => {
+                            const res = await acquireBulkDownloadDirectory({ forcePick: true });
+                            if (res.status === 'granted') {
+                              setSavedFolder(res.handle.name);
+                              setStatusLine(`Download folder set to "${res.handle.name}/".`);
+                            }
+                          }}
+                        >
+                          {savedFolder ? 'CHANGE' : 'CHOOSE'}
+                        </button>
+                        {savedFolder && (
+                          <button
+                            type="button"
+                            className="nista-btn"
+                            onClick={async () => {
+                              await clearRememberedFolder();
+                              setSavedFolder(null);
+                              setStatusLine('Reset to default Downloads/Nista/.');
+                            }}
+                          >
+                            RESET
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
                 <ToggleRow
                   title="Clean Photo for Music Stories"
                   info="1-click Save grabs a clean still image instead of a 30s looping music video on music-over-photo stories."
@@ -413,73 +515,127 @@ export const SettingsPanel: React.FC<Props> = ({
                 <div className="nista-section-label" style={{ paddingLeft: 0, marginTop: 14 }}>
                   [AUTO_SAVE_TRACKED_ACCOUNTS]
                 </div>
-                <div style={{ display: 'flex', gap: 6 }}>
-                  <input
-                    className="nista-input"
-                    placeholder="@username"
-                    value={newAutoUser}
-                    onChange={(e) => setNewAutoUser(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key !== 'Enter') return;
-                      const clean = newAutoUser.replace(/^@/, '').trim().toLowerCase();
-                      if (!clean || settings.downloads.autoSaveStoryUsers.includes(clean)) return;
-                      onUpdate({ downloads: { autoSaveStoryUsers: [...settings.downloads.autoSaveStoryUsers, clean] } });
-                      setNewAutoUser('');
-                    }}
-                  />
-                  <button
-                    type="button"
-                    className="nista-btn"
-                    onClick={() => {
-                      const clean = newAutoUser.replace(/^@/, '').trim().toLowerCase();
-                      if (!clean || settings.downloads.autoSaveStoryUsers.includes(clean)) return;
-                      onUpdate({ downloads: { autoSaveStoryUsers: [...settings.downloads.autoSaveStoryUsers, clean] } });
-                      setNewAutoUser('');
-                    }}
-                  >
-                    TRACK
-                  </button>
-                  <button
-                    type="button"
-                    className="nista-btn primary"
-                    disabled={checkingStories || settings.downloads.autoSaveStoryUsers.length === 0}
-                    onClick={async () => {
-                      setCheckingStories(true);
-                      setStatusLine('Checking tracked accounts…');
-                      const res = await checkAutoSaveStoriesForUsers(settings.downloads, {
-                        force: true,
-                        onUpdateLastChecked: (nextMap) => onUpdate({ downloads: { autoSaveLastChecked: nextMap } }),
-                      });
-                      setCheckingStories(false);
-                      setStatusLine(`Checked ${res.checked} · saved ${res.saved} new.`);
-                    }}
-                  >
-                    {checkingStories ? '...' : 'RUN'}
-                  </button>
-                </div>
-                {statusLine && <div className="nista-muted" style={{ marginTop: 5 }}>{statusLine}</div>}
-                {settings.downloads.autoSaveStoryUsers.length > 0 && (
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginTop: 8 }}>
-                    {settings.downloads.autoSaveStoryUsers.map((u) => (
-                      <span key={u} className="nista-badge" style={{ display: 'inline-flex', alignItems: 'center', gap: 5, padding: '3px 7px' }}>
-                        @{u}
+                {(() => {
+                  const activeOwnerId = getActiveIgUserIdFromCookie();
+                  const trackedList = getTrackedUsersForAccount(settings.downloads, activeOwnerId);
+                  const other = countOtherTrackedAccounts(settings.downloads, activeOwnerId);
+                  const addTrackedUser = () => {
+                    const clean = normalizeUsername(newAutoUser);
+                    if (!clean || trackedList.includes(clean)) return;
+                    const patch = setTrackedUsersForAccount(
+                      settings.downloads,
+                      activeOwnerId,
+                      [...trackedList, clean],
+                    );
+                    onUpdate({ downloads: patch });
+                    setNewAutoUser('');
+                  };
+                  return (
+                    <>
+                      <div className="nista-muted" style={{ fontSize: 10.5, marginBottom: 6 }}>
+                        {activeOwnerId
+                          ? `Separate list for active account (ID ${activeOwnerId})`
+                          : 'Active account tracked list'}
+                        {other.accountCount > 0
+                          ? ` · ${other.accountCount} other account${other.accountCount > 1 ? 's' : ''} have their own list`
+                          : ''}
+                      </div>
+                      <div style={{ display: 'flex', gap: 6 }}>
+                        <input
+                          className="nista-input"
+                          placeholder="@username"
+                          value={newAutoUser}
+                          onChange={(e) => setNewAutoUser(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') addTrackedUser();
+                          }}
+                        />
+                        <button type="button" className="nista-btn" onClick={addTrackedUser}>
+                          TRACK
+                        </button>
                         <button
                           type="button"
-                          onClick={() =>
-                            onUpdate({
-                              downloads: {
-                                autoSaveStoryUsers: settings.downloads.autoSaveStoryUsers.filter((x) => x !== u),
-                              },
-                            })
-                          }
-                          style={{ background: 'none', border: 'none', color: 'inherit', cursor: 'pointer', padding: 0, fontWeight: 700 }}
+                          className="nista-btn primary"
+                          disabled={checkingStories || trackedList.length === 0}
+                          onClick={async () => {
+                            setCheckingStories(true);
+                            setStatusLine('Checking tracked accounts for this profile…');
+                            const res = await checkAutoSaveStoriesForUsers(settings.downloads, {
+                              force: true,
+                            });
+                            loadAutoSaveStatus();
+                            setCheckingStories(false);
+                            setStatusLine(
+                              `Checked ${res.checked} · saved ${res.saved} new${res.failed ? ` · ${res.failed} failed (will retry)` : ''}.`,
+                            );
+                          }}
                         >
-                          ×
+                          {checkingStories ? '...' : 'RUN'}
                         </button>
-                      </span>
-                    ))}
-                  </div>
-                )}
+                      </div>
+                      {statusLine && <div className="nista-muted" style={{ marginTop: 5 }}>{statusLine}</div>}
+                      {trackedList.length === 0 && (
+                        <div className="nista-muted" style={{ fontSize: 11, marginTop: 6 }}>
+                          No accounts tracked under this Instagram profile yet.
+                        </div>
+                      )}
+                      {trackedList.length > 0 && (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 5, marginTop: 8 }}>
+                          {trackedList.map((u) => {
+                            const key = normalizeUsername(u);
+                            const stKey = getAutoSaveStatusKey(key, activeOwnerId);
+                            const st = autoStatuses[stKey] || autoStatuses[key];
+                            const line = formatAutoSaveStatusLine(st, autoSavedRows, key);
+                            return (
+                              <div
+                                key={u}
+                                style={{
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'space-between',
+                                  gap: 8,
+                                  padding: '5px 8px',
+                                  borderRadius: 4,
+                                  border: '1px solid var(--n-border)',
+                                  background: 'var(--n-bg-elev)',
+                                  fontSize: 11,
+                                }}
+                              >
+                                <div style={{ minWidth: 0 }}>
+                                  <div style={{ fontWeight: 700 }}>@{key}</div>
+                                  <div
+                                    style={{
+                                      fontSize: 10,
+                                      color: st?.lastResult === 'error' ? 'var(--n-danger)' : 'var(--n-muted)',
+                                    }}
+                                  >
+                                    {line}
+                                    {st?.lastCheckedAt ? ` · ${timeAgoShort(st.lastCheckedAt)}` : ''}
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const patch = setTrackedUsersForAccount(
+                                      settings.downloads,
+                                      activeOwnerId,
+                                      trackedList.filter((x) => x !== u),
+                                    );
+                                    onUpdate({ downloads: patch });
+                                  }}
+                                  style={{ background: 'none', border: 'none', color: 'var(--n-muted)', cursor: 'pointer', padding: '0 4px', fontWeight: 700, fontSize: 13 }}
+                                  title={`Stop tracking @${key} on this account`}
+                                >
+                                  ×
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
               </>
             )}
 
