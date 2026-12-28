@@ -40,6 +40,7 @@ export interface FocusSettings {
   panicBlur: boolean;
   panicBlurChats: boolean;
   blurDensity: number;
+  autoBlurOnScreenShare: boolean;
   autoBlurOnScreenshot: boolean;
   autoBlurOnIdleLock: boolean;
 }
@@ -52,6 +53,8 @@ export interface DownloadSettings {
   preferPhotoForMusicStories: boolean;
   autoSaveStories: boolean;
   autoSaveStoryUsers: string[];
+  /** Isolated per-IG-account tracked lists keyed by ds_user_id. */
+  autoSaveStoryUsersByAccount?: Record<string, string[]>;
   autoSaveLastChecked: Record<string, number>;
 }
 
@@ -214,6 +217,33 @@ export interface AutoSavedStoryRecord {
   savedAt: number;
 }
 
+export interface AutoSaveAccountStatus {
+  username: string;
+  ownerUserId?: string;
+  userId?: string;
+  lastCheckedAt?: number;
+  lastSavedAt?: number;
+  lastResult?: 'saved' | 'up_to_date' | 'no_stories' | 'private_not_followed' | 'error';
+  lastError?: string;
+  savedCount?: number;
+}
+
+export interface AutoSaveMetaItem {
+  storyId: string;
+  username: string;
+  mediaType: 'image' | 'video';
+}
+
+export interface StoryGqlTemplate {
+  endpoint: string;
+  docId: string;
+  friendlyName?: string;
+  variablesTemplate: Record<string, unknown>;
+  targetKey: 'reel_ids_arr' | 'reel_ids' | 'initial_reel_id' | 'reel_id';
+  extraFields: Record<string, string>;
+  capturedAt: number;
+}
+
 export interface ScheduledStoryRecord {
   id: string;
   dataUrl: string;
@@ -302,6 +332,7 @@ export interface DownloadRequest {
   mediaType: 'image' | 'video' | 'audio' | 'zip';
   username?: string;
   isDataUrl?: boolean;
+  autoSave?: AutoSaveMetaItem;
 }
 
 export interface BatchDownloadItem {
@@ -315,7 +346,26 @@ export type BgMessage =
   | { type: 'NISTA_GET_SETTINGS' }
   | { type: 'NISTA_UPDATE_SETTINGS'; patch: Partial<NistaSettings> | { [K in keyof NistaSettings]?: Partial<NistaSettings[K]> } }
   | { type: 'NISTA_DOWNLOAD_SINGLE'; payload: DownloadRequest }
-  | { type: 'NISTA_DOWNLOAD_BATCH'; items: BatchDownloadItem[]; category?: string; reason?: string; username?: string; asZip: boolean; zipName?: string }
+  | {
+      type: 'NISTA_DOWNLOAD_BATCH';
+      items: BatchDownloadItem[];
+      category?: string;
+      reason?: string;
+      username?: string;
+      asZip: boolean;
+      zipName?: string;
+      autoSaveItems?: AutoSaveMetaItem[];
+    }
+  | {
+      type: 'NISTA_LOG_DIRECT_DOWNLOAD';
+      filename: string;
+      category: string;
+      reason?: string;
+      mediaType: 'image' | 'video' | 'audio' | 'zip';
+      sourceUrl?: string;
+      username?: string;
+      fileSize?: number;
+    }
   | { type: 'NISTA_FETCH_DATA_URL'; url: string }
   | { type: 'NISTA_PROFILES_LIST' }
   | { type: 'NISTA_PROFILES_SAVE_CURRENT'; label?: string; color?: string; username?: string; fullName?: string; avatarUrl?: string }
@@ -327,6 +377,7 @@ export type BgMessage =
   | { type: 'NISTA_GET_DOWNLOAD_LOG' }
   | { type: 'NISTA_GET_DOWNLOAD_COUNT' }
   | { type: 'NISTA_CLEAR_DOWNLOAD_LOG' }
+  | { type: 'NISTA_DELETE_DOWNLOAD_LOG_IDS'; ids: string[] }
   | {
       type: 'NISTA_PROFILES_AUTO_CAPTURE';
       username?: string;
@@ -358,7 +409,23 @@ export type BgMessage =
     }
   | { type: 'NISTA_LIST_SCHEDULED_DMS'; threadId?: string }
   | { type: 'NISTA_CANCEL_SCHEDULED_DM'; id: string }
-  | { type: 'NISTA_SEND_SCHEDULED_DM_NOW'; id: string };
+  | { type: 'NISTA_SEND_SCHEDULED_DM_NOW'; id: string }
+  | { type: 'NISTA_AUTOSAVE_STATUS' }
+  | { type: 'NISTA_AUTOSAVE_CHECK_NOW'; usernames?: string[]; force?: boolean }
+  | { type: 'NISTA_AUTOSAVE_CLEAR_HISTORY' }
+  | {
+      type: 'NISTA_AUTOSAVE_PASSIVE_STORY';
+      storyId: string;
+      username: string;
+      url: string;
+      mediaType: 'image' | 'video';
+      takenAt?: number;
+      hasAudio?: boolean;
+      imageUrl?: string;
+      videoUrl?: string;
+    }
+  | { type: 'NISTA_SYNC_WWW_CLAIM'; claim: string }
+  | { type: 'NISTA_SAVE_STORY_GQL_TEMPLATE'; template: StoryGqlTemplate };
 
 export type MainToIsoEvent =
   | { kind: 'ghost_event'; event: GhostEventLog }
@@ -370,7 +437,9 @@ export type MainToIsoEvent =
   | { kind: 'story_viewers'; storyId: string; viewers: Omit<StoryViewerRecord, 'key' | 'firstDetectedAt' | 'lastDetectedAt'>[] }
   | { kind: 'story_liked'; mediaId?: string; at: number }
   | { kind: 'reply_sent'; threadId?: string; at: number }
+  | { kind: 'screen_share_started'; at: number }
   | { kind: 'active_profile_hint'; userId?: string; username?: string; avatarUrl?: string; fullName?: string }
+  | { kind: 'story_gql_template'; template: StoryGqlTemplate }
   | {
       kind: 'resolved_active_media';
       reqId: string;
@@ -381,7 +450,7 @@ export type MainToIsoEvent =
     };
 
 export type IsoToMainEvent =
-  | { kind: 'settings_sync'; settings: GhostSettings }
+  | { kind: 'settings_sync'; settings: GhostSettings; loopStories?: boolean }
   | { kind: 'allow_mark_seen'; threadId?: string; durationMs: number; reason: 'manual' | 'reply' }
   | { kind: 'allow_story_seen'; durationMs: number; reason?: 'manual' | 'like' }
   | { kind: 'request_health' }
