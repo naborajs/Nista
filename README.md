@@ -1,27 +1,29 @@
 <div align="center">
 
-<img src="public/icons/icon-128.png" width="96" height="96" alt="Nista Logo" />
+<img src="public/icons/icon-128.png" width="96" height="96" alt="Nista — Open-Source Instagram Ghost Mode, Vault & Downloader Logo" />
 
-# Nista
+# Nista — Instagram Ghost Mode, Vault & Downloader
 
-### Open-Source Ghost Mode, Anti-Delete DM Vault, Scheduled DMs, Story Studio & Max-Quality Media Suite for Instagram Web
+### Open-Source Anonymous Story Viewer, Anti-Delete DM Vault, Auto-Save MP4 Stories, Story Loop Lock, Screen-Share Blur & Bulk Media Downloader for Instagram Web
 
-**Built for Chrome, Brave, Edge, Arc, and Vivaldi (Manifest V3). 100% local-first. Zero servers. Zero tracking. \$0 forever.**
+**Works in Google Chrome, Brave, Microsoft Edge, Arc, Vivaldi & Opera (Manifest V3). 100% local-first. Zero tracking. Zero servers. Free & MIT-licensed forever.**
 
 <p>
-  <a href="https://github.com/naborajs/Nista/releases/latest"><img src="https://img.shields.io/github/v/release/naborajs/Nista?style=flat-square&color=ff4f64&label=release" alt="Latest Release" /></a>
+  <a href="https://github.com/naborajs/Nista/releases/latest"><img src="https://img.shields.io/github/v/release/naborajs/Nista?style=flat-square&color=ff4f64&label=release" alt="Nista Latest Release v1.1.0" /></a>
   <a href="https://github.com/naborajs/Nista/releases"><img src="https://img.shields.io/github/downloads/naborajs/Nista/total?style=flat-square&color=10b981&label=downloads" alt="Total Downloads" /></a>
-  <a href="https://github.com/naborajs/Nista/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/naborajs/Nista/ci.yml?branch=main&style=flat-square&label=CI" alt="CI Status" /></a>
+  <a href="https://github.com/naborajs/Nista/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/naborajs/Nista/ci.yml?branch=main&style=flat-square&label=CI" alt="CI Build Status" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/naborajs/Nista?style=flat-square&color=2a373a" alt="MIT License" /></a>
   <a href="https://github.com/naborajs/Nista/stargazers"><img src="https://img.shields.io/github/stars/naborajs/Nista?style=flat-square&color=111113" alt="GitHub Stars" /></a>
-  <img src="https://img.shields.io/badge/Manifest-V3-0095f6?style=flat-square" alt="Manifest V3" />
+  <img src="https://img.shields.io/badge/Manifest-V3-0095f6?style=flat-square" alt="Chrome Manifest V3" />
+  <img src="https://img.shields.io/badge/Tests-60%2F60%20pass-10b981?style=flat-square" alt="60 of 60 tests passing" />
 </p>
 
 <p>
-  <a href="https://github.com/naborajs/Nista/releases/latest"><strong>⬇ Direct Download (v1.0.0 .zip)</strong></a> ·
+  <a href="https://github.com/naborajs/Nista/releases/latest"><strong>⬇ Direct Download (v1.1.0 .zip)</strong></a> ·
   <a href="#quick-install-chrome--brave--edge">30-Second Setup</a> ·
-  <a href="#features">Features</a> ·
-  <a href="#blur-mode--screen-share-privacy">Blur Mode</a> ·
+  <a href="#whats-new-in-v110">What's New in v1.1.0</a> ·
+  <a href="#complete-feature-guide">Features</a> ·
+  <a href="#comparison">Comparison</a> ·
   <a href="#privacy--permissions">Privacy</a> ·
   <a href="#faq">FAQ</a>
 </p>
@@ -32,18 +34,33 @@
 
 ## Why Nista?
 
-Most Instagram browser extensions are closed-source, lock downloads behind paywalls, or break Instagram's chat and profile pages with sloppy network blocking.
+Most Instagram browser extensions are closed-source, lock downloads behind subscriptions, break Instagram DMs with sloppy blocking, or pop up endless **Save As** dialogs on bulk downloads.
 
-**Nista** brings mobile-mod power features to desktop Chromium browsers — cleanly, locally, and openly:
+**Nista** brings pro-grade privacy, archiving, and media controls to desktop Chromium browsers — **open-source, local-first, and \$0 forever**:
 
-- **Anonymous Story Viewer & Ghost DMs** with dual-layer protection (`MAIN`-world hooks + session `declarativeNetRequest`)
-- **Anti-Delete DM Vault** that keeps unsent messages and media readable locally in IndexedDB
-- **Ghost-Safe `/schedule` DMs** right inside Instagram chat — no typing indicator, no read receipt
-- **Publish & Schedule Stories** directly from Chrome/Brave with a 3-column 9:16 Story Studio
-- **Max-Quality Downloads & Full Carousel Expansion** (original resolution, lossless PNG video frames, ZIP or separate files)
-- **Native-feeling UI** with 5 themes (including AMOLED Black & Coral), hover-expandable single sidebar, translucent volume slider, and resilient multi-account switching
+- **Anonymous Story Viewer & Ghost DMs** — dual-layer protection (`MAIN`-world `document_start` hooks + session `declarativeNetRequest`)
+- **Standalone 2-Column Nista Vault** — Overview dashboard, **Deleted DMs grouped by chat**, **Repeat Story Viewers leaderboard**, multi-select (`Copy / JSON / CSV / Delete`), memorized preferences, Storage Inspector, and non-destructive Backup Import/Export
+- **Silent MP4 Auto-Save Stories** — per-account tracked lists, self-healing GraphQL `doc_id` learner, always saves real `.mp4` videos into organized `Nista/Stories/@username/AutoSaved/` folders with **zero Save As prompts**
+- **Ironclad Story Loop Lock & Single Progress Bar** — loops every slide (1st, 2nd, 3rd, even after Like/Next, plus photo-only pause) with a single clean draggable bar
+- **0 ms Screen-Share Blur Mode** — `prepaint.js` blurs Instagram **before frame 0 paints**, plus auto-blur on **screen share**, **screenshots**, and **OS lock/screensaver**
+- **Ghost-Safe `/schedule` DMs & 3-Column Story Studio** — schedule messages and publish/schedule stories directly from desktop Chromium
+- **Single-Folder Bulk Downloader & Full Carousels** — pick one folder once (`File System Access API`) and download posts, reels, stories, highlights, and carousels cleanly
 
-> **Zero backend servers. Zero analytics. Zero ads. Zero spam bots.** Everything stays inside your browser.
+> **Zero backend servers. Zero ads. Zero telemetry by default.** Your Instagram cookies, messages, and saved records never leave your browser.
+
+---
+
+## What's New in v1.1.0
+
+See the full [CHANGELOG.md](CHANGELOG.md) for details.
+
+- **Nista Vault Command Center (A–Z Rebuild):** Standalone 2-column app shell with **Overview** KPIs & critical alerts, **Deleted DMs grouped by chat** (`Open Chat`, `Today / Text / Media` filters), **Story Viewers Timeline + Repeat Viewers Leaderboard**, multi-select checkboxes + sticky **`X selected of Y`** action bar, **RFC-4180 CSV export**, **JSON Backup Import/Export**, **Preferences**, and **IndexedDB v6 Storage Inspector**.
+- **Silent MP4 Auto-Save Stories:** Per-account isolation (`ds_user_id`), self-healing GraphQL `doc_id` capture (`POST /api/graphql` & `GET /graphql/query`), `chrome.alarms` polling + IG-open force-check, real `.mp4` video priority (never downgrading `media_type === 2` videos to `.jpg`), and silent writes to your chosen Download Folder.
+- **Single-Folder Bulk Downloader & Structured Paths:** Pick one folder once in **Settings → Downloads → Download Folder** to bypass repeated Brave/Chrome Save As dialogs, neatly organized under `Nista/<Type>/@username/`.
+- **Story Loop Lock & Single Top Bar:** Loops every story slide indefinitely until you click Next/Prev (including after clicking Like) and hides Instagram's thin native line while Nista's draggable seek bar is active.
+- **Stable Carousel Video Bar:** Stops hidden `0:00`/`0:30` background-music videos inside carousel posts from stealing the seek bar into the middle of the post.
+- **0 ms Screen-Share Blur Mode:** `prepaint.js` runs at `document_start`, adds `tabCapture` + `getDisplayMedia` + `beforeprint` auto-blur, removes the floating top-right pill, and pins a crisp coral **`Blur Mode ON/OFF`** button in the left rail.
+- **2026 Instagram Web `Create Post` Fix:** Restores Instagram's native **Create new post** modal via the updated `Create new > Post` sidebar link even when IG's duplicate sidebar is hidden.
 
 ---
 
@@ -51,13 +68,15 @@ Most Instagram browser extensions are closed-source, lock downloads behind paywa
 
 ### Option A — Download Ready-Made Release (Recommended)
 
-1. Download the latest **`nista-*-chrome.zip`** from [**Releases**](https://github.com/naborajs/Nista/releases/latest).
-2. Extract the zip to a permanent folder (e.g., `C:\Extensions\Nista`).
+1. Download **`nista-1.1.0-chrome.zip`** from [**GitHub Releases**](https://github.com/naborajs/Nista/releases/latest).
+2. Extract the zip to a permanent folder (e.g., `C:\Extensions\Nista` or `~/Extensions/Nista`).
 3. Open `chrome://extensions` (or `brave://extensions` / `edge://extensions`).
-4. Turn off any other Instagram sidebar/ghost extension so controls don't overlap.
-5. Enable **Developer mode** (top right).
+4. Disable any conflicting Instagram ghost/sidebar extension so icons don't overlap.
+5. Toggle **Developer mode** ON (top right).
 6. Click **Load unpacked** and select the extracted folder (the one containing `manifest.json`).
 7. Open [instagram.com](https://www.instagram.com/) and hard-refresh (`Ctrl + Shift + R` / `Cmd + Shift + R`).
+
+> **Tip for 100% silent Auto-Save & bulk downloads:** In **Nista Settings → `[DOWNLOADS]` → `Download Folder` → `CHOOSE`**, pick `Downloads/Nista` once (or disable *Ask where to save each file before downloading* in `brave://settings/downloads` / `chrome://settings/downloads`).
 
 ### Option B — Build From Source
 
@@ -65,6 +84,8 @@ Most Instagram browser extensions are closed-source, lock downloads behind paywa
 git clone https://github.com/naborajs/Nista.git
 cd Nista
 npm install
+npm test
+npm run typecheck
 npm run build
 ```
 
@@ -72,64 +93,75 @@ Then load **`.output/chrome-mv3`** via **Developer mode → Load unpacked**.
 
 ---
 
-## Features
+## Complete Feature Guide
 
-### Ghost Mode & Privacy Shield
+### 1. Ghost Mode & Anonymous Instagram Viewing
 
-- **View Stories Anonymously** — blocks Story seen beacons across `fetch`, `XHR`, `sendBeacon`, and DNR rules. A per-story **Eye** button lets you send a one-shot view for *only* the current story (automatically resets to Ghost on the next story).
-- **Auto-View on Story Like** — liking a story automatically registers your view so you never appear in someone's likes without showing as a viewer.
-- **Anonymous DM Reading** — blocks HTTP and WebSocket/MQTT read receipts, with optional **Auto-Mark Read on Reply**, one-click **Mark Seen**, and per-chat allowlist.
-- **Disable Typing Status** — suppresses outgoing typing indicators across REST, GraphQL, and WebSocket frames.
-- **Pause Reels Watch History** — blocks watch-time and telemetry beacons without breaking Instagram SPA navigation or Relay queries.
-- **Anonymous Live Viewing** — blocks explicit Live heartbeat/join signals.
-- **Strict Lock Mode & Live Diagnostics** — real-time hook health (`fetch`, `XHR`, `sendBeacon`, `WebSocket`, `DNR`), blocked counters, and sanitized snapshot export.
+- **Anonymous Story Viewer** — blocks Story seen beacons across `fetch`, `XHR`, `sendBeacon`, and `declarativeNetRequest`. Includes a per-story one-shot **Eye** button to send a view for *only* that story (automatically resets to Ghost on the next slide).
+- **Auto-View on Story Like** — liking a story automatically registers your view so you never appear as a liker without appearing as a viewer.
+- **Anonymous DM Reader** — blocks HTTP & WebSocket/MQTT read receipts with optional **Auto-Mark Read on Reply**, manual **Mark Seen**, and per-chat allowlists.
+- **Hide Typing Status** — suppresses outgoing typing indicators across REST, GraphQL, and WebSocket frames.
+- **Pause Reels Watch History & Anonymous Live** — blocks watch-time telemetry and explicit Live join/heartbeat signals without breaking Instagram SPA navigation.
+- **Strict Lock Mode & Live Diagnostics** — view live hook health (`fetch`, `XHR`, `sendBeacon`, `WebSocket`, `DNR`), blocked counts, and exportable diagnostics.
 
-### Scheduled DMs (`/schedule`)
+### 2. Nista Vault — Anti-Delete DMs, Story Analytics & Backups
 
-- Type **`/schedule`** inside any DM chat (`/direct/t/...`) and press `Enter` or `Space` — or click the bare **Clock** icon docked inline next to Call / Video / Info.
-- Choose quick presets (`+5 min`, `+30 min`, `+1 hour`, `Tomorrow 9 AM`) or any exact date/time.
-- Persists in IndexedDB v6 (`scheduled_dms`) and delivers via `chrome.alarms` directly through Instagram's API — **zero typing indicator and zero read receipt**.
-- Account-scoped safety: if you switch accounts before delivery time, Nista pauses the message safely until the original account is active.
+- **Overview Command Center** — clickable KPI cards, Critical Highlights alerts, **Chats with Deleted DMs**, **Top Repeat Story Viewers**, and active-account **Auto-Save Status**.
+- **Anti-Delete DM Vault** — preserves incoming and outgoing messages (plus optional local media blobs) in IndexedDB v6 (`nista_vault`), grouped by chat thread so you immediately see *which conversations* deleted messages, with `All / Today / Text / Media` filters, inline `Copy`, and `Open Chat`.
+- **Story Viewers Timeline & Repeat Viewers Leaderboard** — tracks `#viewOrder`, `First seen`, `Last seen`, `Liked` / `Unliked` changes, per-story selector pills, and timezone support (`Auto (Device Local)` default, e.g., `Asia/Kolkata`).
+- **Multi-Select Bulk Actions** — checkboxes + **Select All** on every list tab with a live **`X selected of Y`** bar (`Copy`, `JSON`, `CSV`, `Delete`).
+- **Memorized Preferences, Import/Export & Storage Inspector** — remembers your last open Vault tab and account scope, displays IndexedDB v6 store counts & cache meter, exports RFC-4180 **CSV** & full **JSON backups**, and safely merges imported backups without wiping existing data.
+- **Per-Account Isolation** — switch cleanly between **`@active`** and **`All Accounts`**.
 
-### Story Studio (Publish & Schedule Stories From Desktop)
+### 3. Auto-Save Stories & Single-Folder Bulk Downloader
 
-- Inline **`+ Add Story`** button docked cleanly at the front of the Stories tray — scrolls out pixel-for-pixel in real time via `requestAnimationFrame` so Instagram's `<` arrow never overlaps it (and pins cleanly at the top when you follow 0 accounts).
-- 3-column Studio with multi-file queue, gradient backdrop auto-matched to photo colors, draggable text caption, Link & Location stickers, Close Friends toggle, video scrub/mute, `1080×1920` export, direct browser photo upload, and persistent `chrome.alarms` scheduling.
+- **Per-Account Tracking** — every logged-in Instagram profile (`ds_user_id`) has its own independent tracked list and status lines.
+- **Self-Healing GraphQL Engine** — learns Instagram's live story `doc_id` automatically (POST & GET), retries failed checks without silently dropping errors, and runs on `chrome.alarms` plus every Instagram open.
+- **Always MP4 for Videos** — real video stories (`media_type === 2`) always save as `.mp4` (never downgraded to thumbnail `.jpg`). Still want a clean frame? Use the manual Story **Image (PNG)** icon anytime.
+- **Single-Folder Bulk Writer** — pick one folder once using the File System Access API for zero repeated Save As dialogs, with automatic structured subfolders:
+  - `Nista/Stories/@user/` & `Nista/Stories/@user/AutoSaved/`
+  - `Nista/Highlights/@user/<Title>/`
+  - `Nista/Posts/@user/Single/` & `Nista/Posts/@user/Carousels/<date>_<code>/`
+  - `Nista/Reels/@user/` · `Nista/Videos/@user/` · `Nista/Profiles/@user/` · `Nista/Pinned/@user/`
+- **Max-Quality Selection & Full Carousels** — picks the highest resolution across `image_versions2`, `video_versions`, `video_resources`, GraphQL `display_resources`, `hd_profile_pic_versions`, and `srcset`, with **ZIP file** or **Separate files** modes.
+- **Instant 3-Tier "Open in New Tab"** — resolves exact signed `fbcdn.net` `.mp4` / HD images without sending Story seen receipts or opening the wrong cached Reel.
 
-### Anti-Delete DM Vault & Story Viewer Analytics
+### 4. Story Looping, Media Portal & Modern Controls
 
-- **Anti-Delete DM Vault** — preserves incoming & outgoing DMs (plus optional local media cache) in IndexedDB so unsent messages stay visible inline and inside the **Vault** drawer with exact `Sent` & `Unsent` timestamps.
-- **Story Viewers Timeline** — tracks viewer order (`#`), `First seen`, `Last seen`, `Liked` / `Unliked` changes, per-story selector pills, and selectable **Time Zone** (`Auto (Device Local)` default).
-- **Per-Account Isolation** — clean **`This Account` / `All Accounts`** scope chips across Pinned, Deleted DMs, Story Viewers, Ghost History, and Downloads.
-- **Confirmed-Only Download Log** — listens to `chrome.downloads.onChanged` so cancelled or failed downloads never clutter Vault, shows real file sizes, and displays an **Auto-saved stories** summary card per `@username`.
+- **Ironclad Story Looping** — locks `HTMLMediaElement.prototype.loop` on `/stories/`, intercepts `ended`, rewinds across every slide (`50ms`/`60ms`), and pauses pure photo stories until you click Next/Prev.
+- **Single Clean Story Seek Bar** — hides Instagram's thin native line while Nista's draggable bar is active on hover.
+- **Top-Level `#nista-media-portal`** — eliminates Instagram click hijacking on Reels, Stories, and Home/Profile videos (with stable carousel bottom anchoring and a frosted translucent vertical volume slider on Home/Profile videos).
+- **Single Hover-Expandable Left Rail (`64px → 228px`)** — includes **`Add Story`**, **`Create Post`** (native IG `Create new > Post`), **`Profile`**, **`Home`**, **`Reels`**, **`Messages`**, **`Explore`**, **`Search`**, **`Notifications`**, Vault shortcuts, and the coral **`Blur Mode`** button.
 
-### Max-Quality Media, Carousels & Profile Downloader
+### 5. Scheduled DMs (`/schedule`), Story Studio & Multi-Account Switcher
 
-- Always selects the **highest uploaded resolution** across `image_versions2.candidates`, `video_versions`, GraphQL `display_resources`/`edge_sidecar_to_children`, `hd_profile_pic_versions`, and `srcset` (`pickBestSrcset`).
-- **Full Carousel Expansion** — multi-photo/video posts display a slide-count badge (`4` / `Multi`), show exact totals (`Download 12 files (5 posts)`), and save every slide into clean zero-padded filenames:
-  `Posts/{date}_{code}/{username}_{date}_{code}_01.jpg`, `_02.jpg`, …
-- **Native Instagram Profile UI** — subtle native-font info strip with direct **`Auto-save stories`** pill toggle right on the profile header, plus a redesigned modal with **`Posts` · `Reels` · `Stories` · `Highlights`** tabs, multi-select checkboxes, **`ZIP file` vs `Separate files`** toggle, and instant DOM-seeded stats.
-- **Resilient Story & Highlight Resolution** — DOM / inline JSON / HTML fallbacks avoid HTTP 404/500 errors on newer Instagram Web sessions.
-- **Lossless PNG Story Frame Capture** — grab crisp still frames from video/music stories without 30s looping audio bloat.
-- **Instant 3-Tier "Open in New Tab"** — resolves signed progressive `fbcdn.net` `.mp4` / HD image URLs via exact `media_meta` → strict `MAIN`-world React Fiber → direct `/api/v1/media/{id}/info/` + `/feed/user/{id}/story/` (never opens the wrong cached Reel, never sends a Story seen receipt!).
-
-### Modern Controls, Navigation, Themes & Multi-Account Switcher
-
-- **Top-Level Media Portal (`#nista-media-portal`)** — eliminates Instagram's click-capture blocking on Reels, Stories, and feed videos.
-- **Reels & Stories** — sleek transparent hover seek bar cleanly **inset inside** the top edge (Instagram keeps its native Reel sound button intact); Story hover bar includes `Eye`, `Image (PNG)`, `Pin`, `Fullscreen`, `Open Tab`, and `Download` with instant `pointerdown` response and URL prefetching.
-- **Home / Profile Feed Videos** — bottom hover bar with instant Play/Pause, native Fullscreen, bare speaker icon, and frosted **translucent** vertical volume slider (drag or mouse wheel `±5%`, sticky session volume).
-- **Single Hover-Expandable Left Rail** (`64px → 228px`) with `Add Story` → `Profile` → `Home` → `Reels` → `Messages` → `Explore` → `Search` → `Notifications`, hiding duplicate Instagram sidebars cleanly (zero dead gap on `/direct/`).
-- **Resilient Multi-Account Switcher** — local AES-GCM encrypted cookie vault (`__Host-`, `partitionKey`, `sameSite`, `secure` handling), post-switch verification, automatic rollback on expired sessions, and a 2-second grace window.
+- **Ghost-Safe `/schedule` DMs** — type `/schedule` inside any DM chat (or click the **Clock** icon inline next to Call / Video / Info) to schedule via `chrome.alarms` with zero typing indicator and zero read receipt.
+- **3-Column Story Studio** — inline `+ Add Story` button in the Stories tray (scrolls out smoothly with the tray), multi-file queue, auto-matched gradients, draggable text captions, Link/Location stickers, Close Friends toggle, `1080×1920` export, and persistent scheduling.
+- **Resilient Multi-Account Switcher** — AES-GCM encrypted local cookie vault with post-switch verification and automatic rollback on expired sessions.
 - **5 Built-In Themes** — **Royal Dark**, **Royal Black (AMOLED `#000000`)**, **Cream White**, **Coral Light**, and **Coral Dark**, plus toolbar popup presets (**Basic** / **Recommended** / **Advanced**) and auto-dimmed toolbar icon outside Instagram.
-- **Focus & Extras** — **Reel Loop Guard** (configurable threshold), chat-safe **Panic Blur (`Alt + Shift + B`)**, compact click-to-copy dates (no year), quick-reply snippets, and private contact notes.
 
-### Blur Mode & Screen-Share Privacy
+### 6. 0 ms Blur Mode & Screen-Share Privacy
 
-- **One-click sidebar toggle** — pinned at the bottom of the left rail (`Blur Mode` / `Blur ON`) and accessible via **`Alt + Shift + B`**.
-- **Blurs chats & search names by default** — hides DM thread lists, open conversations, and Search results; hovering over any single item temporarily lifts blur *only* on that item. Toggle **Blur Chats & Search Names** off anytime if you want DMs readable while media stays blurred.
-- **Adjustable Blur Density** — smooth slider from `4px` (light) to `30px` (heavy).
-- **Auto-Blur on Screenshot** — pressing `PrintScreen`, `Win + Shift + S`, `Ctrl + Shift + S`, or `Cmd + Shift + 3/4/5` automatically enables Blur Mode even if it was off before, and shows a floating **`Turn off blur mode`** button + **`⚙`** gear shortcut.
-- **Auto-Blur on Screensaver / OS Lock** — uses `chrome.idle` to automatically blur Instagram when your screen locks or goes idle, so it opens safely blurred when you return.
+- **Zero-Flash Protection** — `prepaint.js` (`document_start`) blurs Instagram on frame 0 before any media or DM flashes.
+- **Blurs Chats & Search Names by Default** — hovering over a single chat or search item temporarily lifts blur *only* on that item.
+- **Adjustable Blur Density (`4px–30px`)** and **one-click coral sidebar toggle** (`Alt + Shift + B`).
+- **Automatic Triggers:** **Screen share** (`tabCapture` + `getDisplayMedia` + `beforeprint`), **screenshot hotkeys** (`PrintScreen`, `Win + Shift + S`, `Ctrl + Shift + S`, `Cmd + Shift + 3/4/5`), and **OS screensaver/lock** (`chrome.idle`).
+
+---
+
+## Comparison
+
+| Feature | Nista (v1.1.0) | Typical Closed-Source IG Extensions |
+| :--- | :---: | :---: |
+| Open Source (MIT) & Local-First | **Yes (\$0)** | Rarely / Paid Pro |
+| Dual-Layer Ghost Stories & DMs | **Yes** | Partial |
+| Anti-Delete DM Vault (Grouped by Chat + CSV/JSON) | **Yes** | No / Paid |
+| Auto-Save Video Stories as `.mp4` (Per-Account) | **Yes** | Rarely / `.jpg` only |
+| Single-Folder Bulk Downloads (Zero Save As Spam) | **Yes** | No |
+| Story Looping Across Every Slide + Single Seek Bar | **Yes** | No |
+| 0 ms Prepaint + Screen-Share / Screenshot Blur | **Yes** | No |
+| Ghost-Safe `/schedule` DMs | **Yes** | No |
+| Story Studio + Native `Create Post` Button | **Yes** | Paid add-on |
 
 ---
 
@@ -150,52 +182,64 @@ Then load **`.output/chrome-mv3`** via **Developer mode → Load unpacked**.
 ```bash
 npm install          # Install dependencies & prepare WXT types
 npm run dev          # Hot-reload dev build
-npm test             # Run Node test suite (40+ tests)
+npm test             # Run Node test suite (60/60 tests across 12 suites)
 npm run typecheck    # Strict TypeScript check
 npm run build        # Production MV3 build (.output/chrome-mv3)
 npm run zip          # Build distributable Chrome Web Store .zip
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the code map and PR guidelines.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the code map and pull request guidelines.
 
 ---
 
 ## Privacy & Permissions
 
-Read our full [Privacy Policy](PRIVACY.md) and [Security Policy](SECURITY.md).
+Read the full [Privacy Policy](PRIVACY.md) and [Security Policy](SECURITY.md).
 
 | Permission | Why Nista Needs It |
 | :--- | :--- |
-| `storage` / `unlimitedStorage` | Local settings, encrypted account metadata, IndexedDB Vault |
+| `storage` / `unlimitedStorage` | Local settings, encrypted account metadata, IndexedDB v6 Vault |
 | `cookies` | Multi-account switching and CSRF headers for Instagram Web requests |
 | `declarativeNetRequest` | Session-level network Ghost Mode rules |
 | `downloads` | Saving media/ZIPs locally and logging only confirmed completed files |
-| `alarms` | Persistent local scheduling for Stories and `/schedule` DMs |
-| `idle` | Optional auto-blur when your OS screensaver/lock triggers |
+| `alarms` | Persistent local scheduling for Stories, `/schedule` DMs & Auto-Save polling |
+| `idle` | Auto-blur when your OS screensaver or screen lock triggers |
+| `tabCapture` | Detecting active tab capture to auto-enable Blur Mode during screen shares |
 | Host: `instagram.com`, `cdninstagram.com`, `fbcdn.net` | Strictly scoped to Instagram and its media CDNs |
-
-### Anonymous Active-User & Download Tracking
-
-- **Downloads** are tracked natively via [GitHub Releases](https://github.com/naborajs/Nista/releases) (live badge at the top of this README).
-- **Active Users** support is built in via optional, privacy-first anonymous heartbeats (`src/shared/telemetry.ts` + `supabase/nista_telemetry.sql`). It sends **only** a random install UUID, extension version, and browser family — zero Instagram data, cookies, usernames, or URLs. Leave `VITE_NISTA_TELEMETRY_URL` / `VITE_NISTA_TELEMETRY_ANON_KEY` unset for zero outbound pings.
 
 ---
 
 ## Honest Platform Limits
 
 - **Direct Story Publishing:** Browser upload supports **photos**; Instagram restricts licensed music stickers and video story encoding to the mobile app.
-- **Story Viewers Timestamps:** Instagram does not return exact server-side watch times, so Nista records the **first-detected timestamp** when you open Viewers.
+- **Story Viewer Timestamps:** Instagram does not expose exact server-side watch times, so Nista records the **first-detected timestamp** when you open Viewers (true 24/7 offline capture would require running a separate watcher on your own server).
 - **Anti-Delete DMs:** Preserves only messages received while Nista was active.
-- **Scheduled DMs / Stories:** Uses local `chrome.alarms`; Chrome/Brave must be open to fire on time (missed items run automatically on next browser launch).
+- **Scheduled DMs / Stories & Auto-Save:** Uses local `chrome.alarms`; Chrome/Brave must be open to fire on time (missed items run automatically on next launch).
 - **Account Joined Date / Last Active:** Shown whenever Instagram exposes them; otherwise hidden by Instagram itself (Last Active is DM-only).
+- **Chrome Screen-Share Detection:** Covers in-page `getDisplayMedia`, `tabCapture`, `beforeprint`, screenshot shortcuts, and `chrome.idle`; Chrome does not expose external desktop shares (Zoom/Discord) to extensions.
 
 ---
 
 ## FAQ
 
 <details>
-<summary><strong>Does Nista work on Brave, Edge, Arc, and Vivaldi?</strong></summary>
-Yes — it is standard Chromium Manifest V3 and runs cleanly on Chrome, Brave, Edge, Arc, Vivaldi, and Opera.
+<summary><strong>Does Nista work on Brave, Edge, Arc, Vivaldi, and Opera?</strong></summary>
+Yes — Nista is standard Chromium Manifest V3 and runs cleanly on Chrome, Brave, Edge, Arc, Vivaldi, and Opera.
+</details>
+
+<details>
+<summary><strong>How do I view Instagram Stories anonymously without sending a seen receipt?</strong></summary>
+Enable Ghost Mode (ON by default). Nista blocks Story seen requests at both the JS hook layer and <code>declarativeNetRequest</code>. Use the per-story <strong>Eye</strong> button whenever you intentionally want to mark a single slide viewed.
+</details>
+
+<details>
+<summary><strong>Why was Brave asking where to save every file during Auto-Save or bulk downloads?</strong></summary>
+When Brave's global <em>Ask where to save each file before downloading</em> setting is ON, Chromium ignores <code>saveAs: false</code>. Select your folder once in <strong>Settings → [DOWNLOADS] → Download Folder → CHOOSE</strong> so Nista writes silently via the File System Access API (or turn off that Brave setting).
+</details>
+
+<details>
+<summary><strong>Does Nista save deleted Instagram DMs and video Stories as MP4?</strong></summary>
+Yes. Deleted messages captured while Nista runs are grouped by chat inside <strong>Nista Vault → Deleted DMs</strong>, and video Stories (<code>media_type === 2</code>) are always saved as real <code>.mp4</code> videos.
 </details>
 
 <details>
@@ -204,16 +248,15 @@ No. Loading unpacked via Developer Mode is 100% free forever.
 </details>
 
 <details>
-<summary><strong>Does Nista send my cookies or messages anywhere?</strong></summary>
-Never. There is no Nista server. Saved session cookies are encrypted locally with AES-GCM (256-bit non-extractable Web Crypto key) inside your own browser profile.
-</details>
-
-<details>
-<summary><strong>Why is my toolbar icon dimmed on non-Instagram tabs?</strong></summary>
-By design — Nista dims itself outside <code>instagram.com</code> so you can immediately tell when it is active.
+<summary><strong>Does Nista send my cookies, messages, or downloads to any server?</strong></summary>
+Never. Everything stays inside your own browser profile (cookies are encrypted locally with a non-extractable AES-GCM 256-bit Web Crypto key).
 </details>
 
 ---
+
+## Keywords & Search Topics
+
+`instagram-ghost-mode` · `anonymous-story-viewer` · `anonymous-dm` · `anti-delete-instagram-dms` · `instagram-story-downloader` · `auto-save-instagram-stories` · `instagram-carousel-downloader` · `instagram-reels-downloader` · `bulk-instagram-downloader` · `instagram-story-loop` · `screen-share-blur` · `schedule-instagram-dm` · `instagram-multi-account-switcher` · `chrome-extension` · `brave-extension` · `manifest-v3`
 
 ## License
 
