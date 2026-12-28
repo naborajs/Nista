@@ -1,3 +1,4 @@
+import { buildStoryGqlTemplateFromRequest } from '../shared/autosave';
 import { emitMainToIso, onIsoToMain } from '../shared/bridge';
 import { DEFAULT_SETTINGS } from '../shared/constants';
 import { makeId } from '../shared/format';
@@ -22,6 +23,7 @@ export default defineContentScript({
     win[guardKey] = true;
 
     let settings: GhostSettings = structuredClone(DEFAULT_SETTINGS.ghost);
+    let loopStories = true;
     const allowTokens = new Map<string, { expiresAt: number; reason: 'manual' | 'reply' }>();
     let allowStorySeenUntil = 0;
     let allowStorySeenReason: 'manual' | 'like' = 'manual';
@@ -378,6 +380,7 @@ export default defineContentScript({
     onIsoToMain((msg) => {
       if (msg.kind === 'settings_sync') {
         settings = msg.settings;
+        if (typeof msg.loopStories === 'boolean') loopStories = msg.loopStories;
         reportHealth();
       } else if (msg.kind === 'allow_mark_seen') {
         grantAllowToken(msg.threadId, msg.durationMs, msg.reason);
@@ -401,6 +404,8 @@ export default defineContentScript({
       const nativeFetch = window.fetch.bind(window);
       const wrappedFetch: typeof window.fetch = async (input, init) => {
         let url = '';
+        let reqMethod = 'GET';
+        let reqBodyText = '';
         let blocked = false;
         try {
           url =
@@ -412,6 +417,7 @@ export default defineContentScript({
                   ? input.url
                   : String(input);
           const method = (init?.method || (input instanceof Request ? input.method : 'GET')).toUpperCase();
+          reqMethod = method;
           let bodyText = bodyToText(init?.body);
           const shouldCloneRequestBody =
             !bodyText &&
@@ -430,6 +436,7 @@ export default defineContentScript({
               bodyText = '';
             }
           }
+          reqBodyText = bodyText;
 
           // Story Like auto-view: liking a story should naturally register a view so it never looks anomalous
           if (settings.enabled && settings.hideStorySeen && settings.autoViewOnStoryLike && method === 'POST') {
@@ -510,7 +517,15 @@ export default defineContentScript({
               const cloned = response.clone();
               cloned
                 .text()
-                .then((txt) => harvestJsonPayload(url, txt))
+                .then((txt) => {
+                  harvestJsonPayload(url, txt);
+                  if (/\/graphql/i.test(url) && (reqBodyText.includes('doc_id=') || url.includes('doc_id='))) {
+                    const tpl = buildStoryGqlTemplateFromRequest(url, reqBodyText, txt);
+                    if (tpl) {
+                      emitMainToIso({ kind: 'story_gql_template', template: tpl });
+                    }
+                  }
+                })
                 .catch(() => {});
             }
           }
@@ -534,7 +549,7 @@ export default defineContentScript({
     try {
       const nativeOpen = XMLHttpRequest.prototype.open;
       const nativeSend = XMLHttpRequest.prototype.send;
-      const metaMap = new WeakMap<XMLHttpRequest, { url: string; method: string }>();
+      const metaMap = new WeakMap<XMLHttpRequest, { url: string; method: string; bodyText?: string }>();
       const harvestAttached = new WeakSet<XMLHttpRequest>();
 
       XMLHttpRequest.prototype.open = function (
@@ -555,6 +570,7 @@ export default defineContentScript({
           const meta = metaMap.get(this);
           if (meta) {
             const bodyText = bodyToText(body);
+            meta.bodyText = bodyText;
 
             if (settings.enabled && settings.hideStorySeen && settings.autoViewOnStoryLike && meta.method === 'POST') {
               const likeCheck = isOutgoingStoryLikeHttp(meta.url, bodyText);
@@ -639,6 +655,19 @@ export default defineContentScript({
                   if (this.responseType === '' || this.responseType === 'text') {
                     if (typeof this.responseText === 'string' && this.responseText.startsWith('{')) {
                       harvestJsonPayload(activeMeta.url, this.responseText);
+                      if (
+                        /\/graphql/i.test(activeMeta.url) &&
+                        (activeMeta.bodyText?.includes('doc_id=') || activeMeta.url.includes('doc_id='))
+                      ) {
+                        const tpl = buildStoryGqlTemplateFromRequest(
+                          activeMeta.url,
+                          activeMeta.bodyText || '',
+                          this.responseText,
+                        );
+                        if (tpl) {
+                          emitMainToIso({ kind: 'story_gql_template', template: tpl });
+                        }
+                      }
                     }
                   }
                 } catch {
@@ -837,6 +866,117 @@ export default defineContentScript({
       health.visibilityShield = true;
     } catch {
       health.visibilityShield = false;
+    }
+
+    // ─── 6. Screen-Share Hook (getDisplayMedia) ─────────────────────────────────
+    // Detects when a page initiates screen sharing via navigator.mediaDevices.getDisplayMedia
+    // and notifies Nista so Blur Mode activates automatically.
+    try {
+      const mediaDevices = navigator.mediaDevices as MediaDevices | undefined;
+      if (mediaDevices && typeof mediaDevices.getDisplayMedia === 'function') {
+        const origGetDisplayMedia = mediaDevices.getDisplayMedia.bind(mediaDevices);
+        mediaDevices.getDisplayMedia = function (constraints?: DisplayMediaStreamOptions) {
+          emitMainToIso({ kind: 'screen_share_started', at: Date.now() });
+          return origGetDisplayMedia(constraints);
+        };
+      }
+    } catch {
+      // Never break native media APIs
+    }
+
+    // ─── 7. Ironclad Story Auto-Loop Shield (MAIN world, all slides/users) ───────
+    // Prevents Instagram React from resetting video.loop=false or firing onEnded
+    // when advancing to the 2nd/3rd story slide or clicking Like.
+    try {
+      const isStoriesRoute = () => /^\/stories\//i.test(location.pathname);
+      const isScrubbing = () => document.documentElement.dataset.nistaScrubbing === '1';
+
+      const loopDesc = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'loop');
+      if (loopDesc?.get && loopDesc?.set && loopDesc.configurable) {
+        const nativeGet = loopDesc.get;
+        const nativeSet = loopDesc.set;
+        Object.defineProperty(HTMLMediaElement.prototype, 'loop', {
+          configurable: true,
+          enumerable: loopDesc.enumerable ?? true,
+          get() {
+            if (loopStories && isStoriesRoute() && this instanceof HTMLVideoElement) {
+              return true;
+            }
+            return nativeGet.call(this);
+          },
+          set(val: boolean) {
+            if (loopStories && isStoriesRoute() && this instanceof HTMLVideoElement) {
+              nativeSet.call(this, true);
+              return;
+            }
+            nativeSet.call(this, Boolean(val));
+          },
+        });
+      }
+
+      const forceLoopOnVideo = (el: EventTarget | null) => {
+        if (!loopStories || !isStoriesRoute()) return;
+        if (!(el instanceof HTMLVideoElement)) return;
+        try {
+          el.loop = true;
+        } catch {
+          // ignore
+        }
+      };
+
+      const rewindStoryVideo = (v: HTMLVideoElement) => {
+        try {
+          v.loop = true;
+          v.currentTime = 0;
+          void v.play().catch(() => {});
+        } catch {
+          // ignore
+        }
+      };
+
+      window.addEventListener(
+        'ended',
+        (e: Event) => {
+          if (!loopStories || !isStoriesRoute()) return;
+          const target = e.target;
+          if (!(target instanceof HTMLVideoElement)) return;
+          e.stopImmediatePropagation();
+          e.preventDefault();
+          rewindStoryVideo(target);
+        },
+        true,
+      );
+
+      for (const evt of ['loadedmetadata', 'canplay', 'play', 'playing', 'durationchange'] as const) {
+        window.addEventListener(
+          evt,
+          (e: Event) => forceLoopOnVideo(e.target),
+          true,
+        );
+      }
+
+      window.setInterval(() => {
+        if (!loopStories || !isStoriesRoute() || isScrubbing()) return;
+        const videos = document.querySelectorAll('video');
+        for (const v of videos) {
+          const r = v.getBoundingClientRect();
+          if (r.width < 120 || r.height < 120) continue;
+          if (!v.loop) {
+            try {
+              v.loop = true;
+            } catch {
+              // ignore
+            }
+          }
+          if (v.paused || !Number.isFinite(v.duration) || v.duration <= 0.6) continue;
+          const margin = v.duration > 1.5 ? 0.45 : 0.2;
+          if (v.duration - v.currentTime <= margin) {
+            rewindStoryVideo(v);
+          }
+        }
+      }, 50);
+    } catch {
+      // Never break host page
     }
 
     reportHealth();
