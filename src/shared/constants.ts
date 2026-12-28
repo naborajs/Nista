@@ -79,6 +79,8 @@ export const DEFAULT_SETTINGS: NistaSettings = {
     rememberReelsVolume: true,
     lastReelsVolume: 0.35,
     reelsPlaybackRate: 1,
+    showInstagramSidebar: false,
+    videoControlsEnabled: true,
   },
 };
 
@@ -171,6 +173,7 @@ export function countActiveFeatures(s: NistaSettings): {
     s.ux.copyToolsEnabled,
     s.ux.profileZoomEnabled,
     s.ux.rememberReelsVolume,
+    s.ux.videoControlsEnabled,
   ];
   const cnt = (arr: boolean[]) => ({ active: arr.filter(Boolean).length, total: arr.length });
   const ghostActive = s.ghost.enabled ? cnt(ghostFlags) : { active: 0, total: ghostFlags.length };
