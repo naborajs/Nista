@@ -1,3 +1,8 @@
+import {
+  buildStructuredPath,
+  formatTimestampForFile,
+  sanitizeFilename,
+} from '../shared/format';
 import { isExtAlive, safeSendBg } from '../shared/runtime';
 import { getPinnedItems, isItemPinned } from '../storage/db';
 import type { NistaSettings } from '../shared/types';
@@ -135,18 +140,80 @@ function ensurePinSync(): void {
   });
 }
 
+let pausedPhotoStorySig = '';
+let storyLoopFastTimer: number | null = null;
+
+function ensureStoryLoopFastTimer(getSettings: () => NistaSettings): void {
+  if (storyLoopFastTimer !== null) return;
+  storyLoopFastTimer = window.setInterval(() => {
+    if (!isExtAlive()) {
+      if (storyLoopFastTimer !== null) window.clearInterval(storyLoopFastTimer);
+      storyLoopFastTimer = null;
+      return;
+    }
+    if (!/^\/stories\//i.test(location.pathname)) {
+      pausedPhotoStorySig = '';
+      return;
+    }
+    if (!getSettings().ux.loopStories) return;
+    if (portalState?.dragging || document.documentElement.dataset.nistaScrubbing === '1') return;
+
+    const videos = document.querySelectorAll('video');
+    for (const v of videos) {
+      if (v.closest('#nista-shadow-root-host')) continue;
+      const r = v.getBoundingClientRect();
+      if (r.width < 120 || r.height < 120) continue;
+      if (!v.loop) v.loop = true;
+      if (v.paused || !Number.isFinite(v.duration) || v.duration <= 0.6) continue;
+      const margin = v.duration > 1.5 ? 0.45 : 0.2;
+      if (v.duration - v.currentTime <= margin) {
+        v.currentTime = 0;
+        void v.play().catch(() => {});
+      }
+    }
+  }, 60);
+}
+
+function tryPausePhotoStoryCountdown(mediaSig: string, getSettings: () => NistaSettings): void {
+  if (!mediaSig || !getSettings().ux.loopStories) return;
+  if (pausedPhotoStorySig === mediaSig) return;
+  const pauseSvgs = Array.from(document.querySelectorAll('svg[aria-label="Pause"]'));
+  for (const svg of pauseSvgs) {
+    if (svg.closest('#nista-shadow-root-host, #nista-media-portal')) continue;
+    const btn = svg.closest('button, div[role="button"]') as HTMLElement | null;
+    if (!btn) continue;
+    const r = btn.getBoundingClientRect();
+    if (r.width > 0 && r.height > 0 && r.top >= 0 && r.top < 240) {
+      pausedPhotoStorySig = mediaSig;
+      btn.click();
+      return;
+    }
+  }
+}
+
 function applyStoryAutoLoop(video: HTMLVideoElement | null, getSettings: () => NistaSettings): void {
+  ensureStoryLoopFastTimer(getSettings);
   if (!video) return;
   const enabled = getSettings().ux.loopStories;
   if (video.loop !== enabled) video.loop = enabled;
   if (BOUND_LOOP_VIDEOS.has(video)) return;
   BOUND_LOOP_VIDEOS.add(video);
 
+  const enforceLoopProp = () => {
+    if (!/^\/stories\//i.test(location.pathname)) return;
+    if (!getSettings().ux.loopStories) return;
+    if (!video.loop) video.loop = true;
+  };
+  for (const evt of ['loadedmetadata', 'canplay', 'play', 'playing', 'durationchange'] as const) {
+    video.addEventListener(evt, enforceLoopProp);
+  }
+
   video.addEventListener('timeupdate', () => {
     if (!/^\/stories\//i.test(location.pathname)) return;
     if (!getSettings().ux.loopStories) return;
+    if (portalState?.dragging || document.documentElement.dataset.nistaScrubbing === '1') return;
     if (video.paused || !Number.isFinite(video.duration) || video.duration <= 0.6) return;
-    const margin = video.duration > 1.2 ? 0.32 : 0.16;
+    const margin = video.duration > 1.5 ? 0.45 : 0.2;
     if (video.duration - video.currentTime <= margin) {
       video.currentTime = 0;
       void video.play().catch(() => {});
@@ -353,6 +420,7 @@ interface PortalState {
   dragging: boolean;
   lastCallbacks: OverlayCallbacks | null;
   lastGetSettings: (() => NistaSettings) | null;
+  anchorBottom: number | null;
 }
 
 let portalState: PortalState | null = null;
@@ -729,16 +797,19 @@ function getOrCreatePortal(): PortalState {
 
   slider.addEventListener('pointerdown', () => {
     if (portalState) portalState.dragging = true;
+    document.documentElement.dataset.nistaScrubbing = '1';
   });
   slider.addEventListener('input', applySeek);
   slider.addEventListener('change', () => {
     applySeek();
     if (portalState) portalState.dragging = false;
+    delete document.documentElement.dataset.nistaScrubbing;
   });
   window.addEventListener(
     'pointerup',
     () => {
       if (portalState) portalState.dragging = false;
+      delete document.documentElement.dataset.nistaScrubbing;
     },
     { passive: true },
   );
@@ -800,6 +871,7 @@ function getOrCreatePortal(): PortalState {
     dragging: false,
     lastCallbacks: null,
     lastGetSettings: null,
+    anchorBottom: null,
   };
 
   if (!eventsBound) {
@@ -820,6 +892,82 @@ function getOrCreatePortal(): PortalState {
   return portalState;
 }
 
+function pickBestHoveredVideo(
+  videos: HTMLVideoElement[],
+  onReels: boolean,
+): { video: HTMLVideoElement | null; anchorBottom: number | null } {
+  const candidates: Array<{ video: HTMLVideoElement; rect: DOMRect }> = [];
+  for (const v of videos) {
+    const cs = window.getComputedStyle(v);
+    if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) continue;
+    const r = v.getBoundingClientRect();
+    if (isMouseInsideRect(r, 34, 16, 16)) {
+      candidates.push({ video: v, rect: r });
+    }
+  }
+  if (candidates.length === 0) return { video: null, anchorBottom: null };
+  if (candidates.length === 1) {
+    return { video: candidates[0]!.video, anchorBottom: candidates[0]!.rect.bottom };
+  }
+
+  // Multiple overlapping <video> elements (e.g., carousel clip 0:02 + hidden 0:30 music video!)
+  const maxHeight = Math.max(...candidates.map((c) => c.rect.height));
+  const topStack =
+    lastMouseX >= 0 && lastMouseY >= 0
+      ? document.elementsFromPoint(lastMouseX, lastMouseY)
+      : [];
+
+  let best = candidates[0]!;
+  let bestScore = Number.NEGATIVE_INFINITY;
+  for (const c of candidates) {
+    const { video: v, rect: r } = c;
+    let score = (r.width * r.height) / 10000;
+    if (!v.paused && v.currentTime > 0) score += 1000;
+    else if (v.currentTime > 0) score += 200;
+    // Penalize paused 0:00 background-music videos sitting higher/smaller than the active slide video
+    if (v.paused && v.currentTime === 0 && r.height < maxHeight * 0.92) score -= 450;
+
+    if (!onReels) {
+      const art = v.closest('article');
+      if (art) {
+        const ar = art.getBoundingClientRect();
+        const artCenter = ar.left + ar.width / 2;
+        const vidCenter = r.left + r.width / 2;
+        const dist = Math.abs(vidCenter - artCenter);
+        if (dist < ar.width * 0.25) score += 180;
+        else score -= 300;
+      }
+      const stackIdx = topStack.indexOf(v);
+      if (stackIdx >= 0) score += Math.max(0, 500 - stackIdx * 40);
+      // Prefer the video whose bottom sits closest to the outer post media frame bottom
+      score += (r.bottom / Math.max(1, window.innerHeight)) * 40;
+    } else {
+      // On /reels/, prefer the video closest to viewport vertical center
+      const cy = window.innerHeight / 2;
+      score -= Math.abs(r.top + r.height / 2 - cy) * 0.5;
+    }
+
+    if (score > bestScore) {
+      bestScore = score;
+      best = c;
+    }
+  }
+
+  // Anchor the Home/Profile bar cleanly to the tallest matching video in the same <article>
+  // so it never jumps upward into the middle of the post card.
+  let anchorBottom = best.rect.bottom;
+  if (!onReels) {
+    const art = best.video.closest('article');
+    if (art) {
+      for (const c of candidates) {
+        if (c.video.closest('article') === art && c.rect.bottom > anchorBottom) {
+          anchorBottom = c.rect.bottom;
+        }
+      }
+    }
+  }
+  return { video: best.video, anchorBottom };
+}
 function isMouseInsideRect(r: DOMRect, padTop = 28, padSide = 12, padBot = 12): boolean {
   if (lastMouseX < 0 || lastMouseY < 0) return false;
   return (
@@ -857,9 +1005,59 @@ function syncPortalSlider(): void {
   }
 }
 
+function clearHiddenStoryProgress(): void {
+  document.querySelectorAll('[data-nista-story-progress="1"]').forEach((el) => {
+    el.removeAttribute('data-nista-story-progress');
+  });
+}
+
+function syncStoryNativeProgressVisibility(activeMedia: HTMLElement | null, hide: boolean): void {
+  if (!hide || !activeMedia || !/^\/stories\//i.test(location.pathname)) {
+    clearHiddenStoryProgress();
+    return;
+  }
+  const mr = activeMedia.getBoundingClientRect();
+  if (mr.width < 120 || mr.height < 120) {
+    clearHiddenStoryProgress();
+    return;
+  }
+
+  let matched: HTMLElement | null = null;
+  let scope: HTMLElement | null = activeMedia.parentElement;
+  for (let depth = 0; scope && scope !== document.body && depth < 7; depth += 1) {
+    if (scope.matches('main')) break;
+    const candidates = Array.from(scope.querySelectorAll('div')) as HTMLElement[];
+    for (const el of candidates) {
+      if (el === activeMedia || el.contains(activeMedia)) continue;
+      if (el.closest('#nista-shadow-root-host, #nista-media-portal')) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width < mr.width * 0.55 || r.width > mr.width + 24) continue;
+      if (r.height < 1 || r.height > 18) continue;
+      if (r.top < mr.top - 4 || r.top > mr.top + 36) continue;
+      if (r.left < mr.left - 12 || r.right > mr.right + 12) continue;
+      if (el.querySelector('button, a, img, svg, video, input')) continue;
+      if ((el.textContent || '').trim().length > 0) continue;
+      // Pick the outermost clean thin progress row (not an individual segment bar)
+      if (!matched || r.width > matched.getBoundingClientRect().width) {
+        matched = el;
+      }
+    }
+    if (matched) break;
+    scope = scope.parentElement;
+  }
+
+  document.querySelectorAll('[data-nista-story-progress="1"]').forEach((el) => {
+    if (el !== matched) el.removeAttribute('data-nista-story-progress');
+  });
+  if (matched) {
+    matched.setAttribute('data-nista-story-progress', '1');
+  }
+}
+
 function positionPortal(): void {
   const st = portalState;
   if (!st || !st.activeMedia || !st.activeMedia.isConnected || st.mode === 'none') {
+    clearHiddenStoryProgress();
     if (st) {
       st.bar.classList.remove('nista-visible');
       st.bar.style.pointerEvents = 'none';
@@ -875,6 +1073,7 @@ function positionPortal(): void {
 
   const r = st.activeMedia.getBoundingClientRect();
   if (r.width < 120 || r.height < 120 || r.bottom < 0 || r.top > window.innerHeight) {
+    clearHiddenStoryProgress();
     st.bar.classList.remove('nista-visible');
     st.bar.style.pointerEvents = 'none';
     st.storyRow.classList.remove('nista-visible');
@@ -913,7 +1112,7 @@ function positionPortal(): void {
       st.bar.style.height = '22px';
       st.bar.style.gap = '10px';
       st.bar.style.left = `${insetLeft}px`;
-      st.bar.style.top = `${Math.max(6, r.top + (st.mode === 'story' ? 18 : 8))}px`;
+      st.bar.style.top = `${Math.max(6, r.top + (st.mode === 'story' ? 10 : 8))}px`;
       st.bar.style.width = `${insetWidth}px`;
     } else {
       // Home feed & Profile videos: BOTTOM edge (row: Play/Time ... Fullscreen/Mute | slider underneath)
@@ -937,7 +1136,8 @@ function positionPortal(): void {
       st.bar.style.height = 'auto';
       st.bar.style.gap = '4px';
       st.bar.style.left = `${left}px`;
-      st.bar.style.top = `${Math.min(r.bottom - 38, window.innerHeight - 44)}px`;
+      const effectiveBottom = st.anchorBottom !== null ? Math.max(r.bottom, st.anchorBottom) : r.bottom;
+      st.bar.style.top = `${Math.min(effectiveBottom - 38, window.innerHeight - 44)}px`;
       st.bar.style.width = `${width}px`;
     }
 
@@ -965,6 +1165,7 @@ function positionPortal(): void {
 
   // Bare Story icons row: hover-only along the upper right space below Story header
   if (st.mode === 'story') {
+    syncStoryNativeProgressVisibility(st.activeMedia, Boolean(st.activeVideo && hovering));
     const right = Math.max(14, window.innerWidth - r.right + 14);
     const top = Math.max(52, r.top + 66);
     st.storyRow.style.right = `${right}px`;
@@ -979,6 +1180,7 @@ function positionPortal(): void {
       st.storyRow.style.pointerEvents = 'none';
     }
   } else {
+    clearHiddenStoryProgress();
     st.storyRow.classList.remove('nista-visible');
     st.storyRow.style.pointerEvents = 'none';
   }
@@ -1038,12 +1240,14 @@ function buildStoryButtons(
             const dataUrl = canvas.toDataURL('image/png');
             const m = location.pathname.match(/^\/stories\/([A-Za-z0-9._]+)\/?/i);
             const user = m?.[1] || 'instagram';
+            const cleanUser = sanitizeFilename(user);
+            const ts = formatTimestampForFile(Date.now());
             await safeSendBg({
               type: 'NISTA_DOWNLOAD_SINGLE',
               payload: {
                 url: dataUrl,
-                filename: `${user}_story_frame_${Date.now()}.png`,
-                category: 'Stories',
+                filename: `${cleanUser}_${ts}_story_frame.png`,
+                category: buildStructuredPath('Stories', user),
                 reason: 'Story frame image (lossless PNG)',
                 mediaType: 'image',
                 username: user,
@@ -1288,13 +1492,22 @@ export function syncHoverControls(
       }
     }
 
+    // Always apply loop guard to EVERY story video (prevents next-slide & post-like drift)
+    for (const v of videos) {
+      applyStoryAutoLoop(v, getSettings);
+    }
+
     if (target) {
-      applyStoryAutoLoop(activeVideo, getSettings);
+      ensureStoryLoopFastTimer(getSettings);
       bindVideoLiveSync(activeVideo);
       const mediaSig =
         activeVideo?.currentSrc ||
         activeVideo?.src ||
         (target instanceof HTMLImageElement ? target.currentSrc || target.src : '');
+      // Pure photo story (no <video> element): pause IG's 5s auto-advance countdown once per slide
+      if (!activeVideo && mediaSig) {
+        tryPausePhotoStoryCountdown(`${location.pathname}|${mediaSig}`, getSettings);
+      }
       const changed =
         st.mode !== 'story' ||
         st.activeMedia !== target ||
@@ -1331,25 +1544,20 @@ export function syncHoverControls(
     }
   }
 
-  let picked: HTMLVideoElement | null = null;
-  for (const v of videos) {
-    const r = v.getBoundingClientRect();
-    if (isMouseInsideRect(r, 34, 16, 16)) {
-      picked = v;
-      break;
-    }
-  }
+  const { video: picked, anchorBottom } = pickBestHoveredVideo(videos, onReels);
 
   if (picked) {
     bindVideoLiveSync(picked);
     st.mode = 'video';
     st.activeMedia = picked;
     st.activeVideo = picked;
+    st.anchorBottom = anchorBottom;
     positionPortal();
   } else if (!st.dragging) {
     st.mode = 'none';
     st.activeMedia = null;
     st.activeVideo = null;
+    st.anchorBottom = null;
     positionPortal();
   }
 }
@@ -1371,6 +1579,12 @@ export function attachHoverControls(
 
   return () => {
     window.clearInterval(timer);
+    if (storyLoopFastTimer !== null) {
+      window.clearInterval(storyLoopFastTimer);
+      storyLoopFastTimer = null;
+    }
+    delete document.documentElement.dataset.nistaScrubbing;
+    clearHiddenStoryProgress();
     document.getElementById(PORTAL_ID)?.remove();
     portalState = null;
   };
