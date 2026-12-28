@@ -365,8 +365,20 @@ export const SettingsPanel: React.FC<Props> = ({
                 </div>
 
                 <ToggleRow
+                  title="Show Instagram Sidebar"
+                  desc="Keep Instagram's native left navigation bar visible alongside Nista."
+                  value={settings.ux.showInstagramSidebar}
+                  onChange={(v) => onUpdate({ ux: { showInstagramSidebar: v } })}
+                />
+                <ToggleRow
+                  title="Hover Video Controls"
+                  desc="Show draggable seek bar, Repost, Pin, Open Tab, and Download on hover."
+                  value={settings.ux.videoControlsEnabled}
+                  onChange={(v) => onUpdate({ ux: { videoControlsEnabled: v } })}
+                />
+                <ToggleRow
                   title="Compact Posting Dates (Click to Copy)"
-                  desc="Shows date + time without year. Click the date itself to copy."
+                  desc="Shows numeric date + time without year. Click the date itself to copy."
                   value={settings.ux.exactDatesEnabled}
                   onChange={(v) => onUpdate({ ux: { exactDatesEnabled: v } })}
                 />
