@@ -5,6 +5,7 @@ import {
   formatCompactDate,
 } from '../shared/format';
 import {
+  getAllStoryViewers,
   getPinnedItems,
   getThreadMessages,
   isItemPinned,
@@ -234,10 +235,11 @@ function tagNativeIgSidebar(settings: NistaSettings): void {
     }
   }
 
-  // Find IG's native narrow left nav rail from Home/Explore/Reels anchors
+  // Find IG's native left nav rail (supports both collapsed ~72px and expanded ~244-340px rails)
   const navAnchor =
     document.querySelector('a[href="/"] svg[aria-label="Home"]') ||
     document.querySelector('svg[aria-label="Home"]') ||
+    document.querySelector('svg[aria-label="Instagram"]') ||
     document.querySelector('a[href="/explore/"]');
   if (!navAnchor) return;
 
@@ -245,7 +247,7 @@ function tagNativeIgSidebar(settings: NistaSettings): void {
   let candidate: HTMLElement | null = null;
   let steps = 0;
 
-  while (cur && cur !== document.body && cur !== document.documentElement && steps < 12) {
+  while (cur && cur !== document.body && cur !== document.documentElement && steps < 14) {
     if (
       cur.closest('#nista-shadow-root-host') ||
       cur.querySelector('main, div[role="main"]') ||
@@ -254,19 +256,22 @@ function tagNativeIgSidebar(settings: NistaSettings): void {
       break;
     }
     const r = cur.getBoundingClientRect();
+    const style = window.getComputedStyle(cur);
     const hasNavItems = Boolean(
-      cur.querySelector('a[href="/explore/"], a[href="/reels/"], a[href="/direct/inbox/"]'),
+      cur.querySelector('a[href="/explore/"], a[href="/reels/"], a[href="/direct/inbox/"]') ||
+        cur.querySelector('svg[aria-label="Home"], svg[aria-label="Reels"], svg[aria-label="Messages"]'),
     );
     if (
       hasNavItems &&
-      r.width > 20 &&
-      r.width <= 280 &&
-      r.height > window.innerHeight * 0.55 &&
-      r.left < 140
+      r.width > 36 &&
+      r.width <= 360 &&
+      r.height > window.innerHeight * 0.5 &&
+      r.left < 220
     ) {
-      // Prefer the tightest narrow rail so sibling slide-out drawers are never wrapped
       candidate = cur;
-      break;
+      if (style.position === 'fixed' || style.position === 'sticky') {
+        break;
+      }
     }
     cur = cur.parentElement;
     steps += 1;
@@ -274,6 +279,89 @@ function tagNativeIgSidebar(settings: NistaSettings): void {
 
   if (candidate) {
     candidate.setAttribute(IG_SIDEBAR_ATTR, '1');
+  }
+}
+
+let viewerTimesBusy = false;
+
+export async function injectInlineStoryViewerTimes(settings: NistaSettings): Promise<void> {
+  if (!/^\/stories\//i.test(location.pathname)) return;
+  if (!settings.vault.enabled || !settings.vault.showInlineViewerTimes) {
+    document.querySelectorAll('.nista-viewer-time').forEach((n) => n.remove());
+    return;
+  }
+  if (viewerTimesBusy) return;
+  viewerTimesBusy = true;
+
+  try {
+    const dialogs = Array.from(document.querySelectorAll('div[role="dialog"]'));
+    const viewersDialog = dialogs.find((d) =>
+      Array.from(d.querySelectorAll('h1, h2, h3, span, div')).some(
+        (n) => n.children.length === 0 && n.textContent?.trim() === 'Viewers',
+      ),
+    ) as HTMLElement | undefined;
+    if (!viewersDialog) return;
+
+    const allRecords = await getAllStoryViewers(500);
+    if (!allRecords.length) return;
+
+    // Map latest record per lowercase username for crisp inline display
+    const byUser = new Map<string, (typeof allRecords)[number]>();
+    for (const rec of allRecords) {
+      const k = rec.username.toLowerCase();
+      if (!byUser.has(k) || rec.firstDetectedAt > (byUser.get(k)?.firstDetectedAt ?? 0)) {
+        byUser.set(k, rec);
+      }
+    }
+
+    const links = viewersDialog.querySelectorAll('a[href^="/"]');
+    for (const link of links) {
+      const href = link.getAttribute('href') || '';
+      const m = href.match(/^\/([A-Za-z0-9._]+)\/?$/);
+      const uname = m?.[1]?.toLowerCase();
+      if (!uname) continue;
+      const rec = byUser.get(uname);
+      if (!rec) continue;
+
+      // Climb to the horizontal row container representing this viewer item
+      let row: HTMLElement | null = link.parentElement;
+      let depth = 0;
+      while (row && row !== viewersDialog && depth < 5) {
+        const r = row.getBoundingClientRect();
+        const style = window.getComputedStyle(row);
+        if (style.display === 'flex' && r.width > 200 && r.height >= 42 && r.height <= 90) {
+          break;
+        }
+        row = row.parentElement;
+        depth += 1;
+      }
+      if (!row || row === viewersDialog) continue;
+
+      const labelText =
+        settings.vault.trackLikeChanges && rec.unlikedAt
+          ? `${formatCompactDate(rec.firstDetectedAt, settings.ux.exactDate24h)} · unliked`
+          : formatCompactDate(rec.firstDetectedAt, settings.ux.exactDate24h);
+
+      let badge = row.querySelector('.nista-viewer-time') as HTMLElement | null;
+      if (!badge) {
+        badge = document.createElement('span');
+        badge.className = 'nista-viewer-time';
+        row.appendChild(badge);
+      }
+      if (badge.textContent !== labelText) {
+        badge.textContent = labelText;
+        badge.title = rec.unlikedAt
+          ? `First seen: ${formatCompactDate(rec.firstDetectedAt, settings.ux.exactDate24h)} · Unliked: ${formatCompactDate(rec.unlikedAt, settings.ux.exactDate24h)}`
+          : `First detected viewing: ${formatCompactDate(rec.firstDetectedAt, settings.ux.exactDate24h)}`;
+        if (settings.vault.trackLikeChanges && rec.unlikedAt) {
+          badge.classList.add('unliked');
+        } else {
+          badge.classList.remove('unliked');
+        }
+      }
+    }
+  } finally {
+    viewerTimesBusy = false;
   }
 }
 
