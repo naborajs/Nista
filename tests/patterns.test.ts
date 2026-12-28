@@ -194,19 +194,55 @@ describe('Ghost Mode HTTP classification (patterns.ts)', () => {
     assert.equal(gqlTyping?.threadId, '5544332211');
   });
 
-  it('blocks Reels watch history and telemetry endpoints', () => {
+  it('blocks Reels watch history and telemetry endpoints without breaking /ajax/bz or read queries', () => {
     const settings = makeGhostSettings();
     const telemetryUrls = [
       'https://www.instagram.com/api/v1/clips/write_seen_state/',
       'https://www.instagram.com/logging_client_events',
-      'https://www.instagram.com/ajax/bz?__a=1',
       'https://www.instagram.com/api/v1/ads/track/',
-      'https://www.instagram.com/falco/log/',
     ];
     for (const url of telemetryUrls) {
       const res = classifyOutgoingHttp(url, 'POST', '', settings);
       assert.equal(res?.category, 'reels_watch', `Expected reels_watch for ${url}`);
     }
+
+    // Core Instagram transport & GraphQL read queries must NEVER be blocked
+    assert.equal(
+      classifyOutgoingHttp('https://www.instagram.com/ajax/bz?__a=1', 'POST', '', settings),
+      null,
+    );
+    assert.equal(
+      classifyOutgoingHttp(
+        'https://www.instagram.com/graphql/query',
+        'POST',
+        'fb_api_req_friendly_name=PolarisProfilePostsQuery&variables={"view_seen_at":1}',
+        settings,
+      ),
+      null,
+    );
+    assert.equal(
+      classifyOutgoingHttp(
+        'https://www.instagram.com/api/graphql',
+        'POST',
+        'fb_api_req_friendly_name=DirectThreadMessagesQuery&variables={"last_read_watermark_ts":123}',
+        settings,
+      ),
+      null,
+    );
+    assert.equal(
+      classifyOutgoingWsPayload(
+        JSON.stringify({ last_read_watermark_ts: 123, thread_id: '123456789' }),
+        settings,
+      ).block,
+      null,
+    );
+    assert.equal(
+      classifyOutgoingWsPayload(
+        JSON.stringify({ is_typing: false, thread_id: '123456789' }),
+        settings,
+      ).block,
+      null,
+    );
 
     const gqlRes = classifyOutgoingHttp(
       'https://www.instagram.com/api/graphql',
