@@ -6,10 +6,12 @@ import {
   Focus,
   Ghost,
   Palette,
+  Trash2,
   X,
 } from 'lucide-react';
 import { countActiveFeatures } from '../shared/constants';
 import { checkAutoSaveStoriesForUsers } from '../features/profile-downloader';
+import { clearStoryViewers } from '../storage/db';
 import type { NistaSettings, NistaTheme } from '../shared/types';
 import type { SettingsPatch } from '../storage/settings';
 
@@ -24,19 +26,25 @@ interface Props {
 
 const ToggleRow: React.FC<{
   title: string;
-  desc: string;
+  info: string;
   value: boolean;
   onChange: (v: boolean) => void;
-}> = ({ title, desc, value, onChange }) => (
-  <div className="nista-row">
-    <div>
-      <div style={{ fontWeight: 600, fontSize: 13 }}>{title}</div>
-      <div className="nista-muted">{desc}</div>
+}> = ({ title, info, value, onChange }) => (
+  <div className="nista-row" style={{ padding: '9px 0' }}>
+    <div style={{ display: 'inline-flex', alignItems: 'center', minWidth: 0 }}>
+      <span style={{ fontWeight: 600, fontSize: 12.5 }}>{title}</span>
+      <span className="nista-help-wrap" tabIndex={0}>
+        <button type="button" className="nista-help-btn" aria-label={`About ${title}`}>
+          ?
+        </button>
+        <span className="nista-help-tip">{info}</span>
+      </span>
     </div>
     <button
       type="button"
       className={`nista-switch ${value ? 'on' : ''}`}
       onClick={() => onChange(!value)}
+      aria-label={title}
     >
       <span className="nista-switch-thumb" />
     </button>
@@ -44,9 +52,9 @@ const ToggleRow: React.FC<{
 );
 
 const THEMES: Array<{ id: NistaTheme; name: string; desc: string; bg: string; fg: string }> = [
-  { id: 'royal-dark', name: 'Royal Dark', desc: 'Deep charcoal', bg: '#0e0e11', fg: '#f5f5f7' },
-  { id: 'royal-black', name: 'Royal Black', desc: 'Pure AMOLED', bg: '#000000', fg: '#ffffff' },
-  { id: 'cream-white', name: 'Cream White', desc: 'Warm paper', bg: '#f7f4ee', fg: '#141414' },
+  { id: 'royal-dark', name: 'ROYAL DARK', desc: '#0e0e11', bg: '#0e0e11', fg: '#f5f5f7' },
+  { id: 'royal-black', name: 'ROYAL BLACK', desc: '#000000', bg: '#000000', fg: '#ffffff' },
+  { id: 'cream-white', name: 'CREAM WHITE', desc: '#f7f4ee', bg: '#f7f4ee', fg: '#141414' },
 ];
 
 export const SettingsPanel: React.FC<Props> = ({
@@ -59,37 +67,39 @@ export const SettingsPanel: React.FC<Props> = ({
   const [newCategory, setNewCategory] = useState('');
   const [newAutoUser, setNewAutoUser] = useState('');
   const [checkingStories, setCheckingStories] = useState(false);
-  const [autoStoryStatus, setAutoStoryStatus] = useState<string | null>(null);
+  const [statusLine, setStatusLine] = useState<string | null>(null);
   const counts = countActiveFeatures(settings);
 
   const folders: Array<{ id: FolderKey; label: string; icon: React.ReactNode }> = [
-    { id: 'ghost', label: 'Ghost Mode', icon: <Ghost size={14} /> },
-    { id: 'focus', label: 'Focus & Loop', icon: <Focus size={14} /> },
-    { id: 'downloads', label: 'Downloads', icon: <Download size={14} /> },
-    { id: 'vault', label: 'Vault & Stories', icon: <Archive size={14} /> },
-    { id: 'appearance', label: 'Appearance & UX', icon: <Palette size={14} /> },
+    { id: 'ghost', label: 'GHOST', icon: <Ghost size={13} /> },
+    { id: 'focus', label: 'FOCUS', icon: <Focus size={13} /> },
+    { id: 'downloads', label: 'DOWNLOADS', icon: <Download size={13} /> },
+    { id: 'vault', label: 'VAULT', icon: <Archive size={13} /> },
+    { id: 'appearance', label: 'APPEARANCE', icon: <Palette size={13} /> },
   ];
 
   return (
     <div className="nista-drawer-backdrop" onClick={onClose}>
-      <div className="nista-modal" style={{ height: '80vh' }} onClick={(e) => e.stopPropagation()}>
+      <div
+        className="nista-modal nista-terminal-modal"
+        style={{ height: '78vh', width: 'min(760px, 95vw)' }}
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="nista-modal-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <div>
-              <div style={{ fontWeight: 700, fontSize: 15 }}>Settings</div>
-              <div className="nista-muted">Organized by folder · changes apply instantly</div>
-            </div>
-            <span className="nista-badge solid">
-              {counts.active} / {counts.total} active
+            <span style={{ fontWeight: 700, fontSize: 13, letterSpacing: '0.08em' }}>
+              &gt; NISTA / SETTINGS
+            </span>
+            <span className="nista-badge solid" style={{ fontVariantNumeric: 'tabular-nums' }}>
+              {counts.active}/{counts.total} ON
             </span>
           </div>
-          <button type="button" className="nista-btn" onClick={onClose}>
-            <X size={15} />
+          <button type="button" className="nista-btn" onClick={onClose} aria-label="Close">
+            <X size={14} />
           </button>
         </div>
 
         <div className="nista-settings-shell">
-          {/* Folder Navigation Rail */}
           <nav className="nista-settings-nav">
             {folders.map((f) => {
               const fc = counts.byFolder[f.id];
@@ -99,11 +109,11 @@ export const SettingsPanel: React.FC<Props> = ({
                   type="button"
                   className={`nista-nav-item ${folder === f.id ? 'active' : ''}`}
                   onClick={() => setFolder(f.id)}
-                  style={{ marginBottom: 3 }}
+                  style={{ marginBottom: 3, fontSize: 11.5, letterSpacing: '0.04em' }}
                 >
                   {f.icon}
-                  <span style={{ flex: 1 }}>{f.label}</span>
-                  <span className="nista-badge" style={{ fontSize: 9.5 }}>
+                  <span style={{ flex: 1 }}>[{f.label}]</span>
+                  <span className="nista-badge" style={{ fontSize: 9.5, fontVariantNumeric: 'tabular-nums' }}>
                     {fc.active}/{fc.total}
                   </span>
                 </button>
@@ -114,89 +124,80 @@ export const SettingsPanel: React.FC<Props> = ({
               <button
                 type="button"
                 className="nista-nav-item"
+                style={{ fontSize: 11.5, letterSpacing: '0.04em' }}
                 onClick={() => {
                   onClose();
                   onOpenDiagnostics();
                 }}
               >
-                <Activity size={14} />
-                <span>Diagnostics</span>
+                <Activity size={13} />
+                <span>[DIAGNOSTICS]</span>
               </button>
             </div>
           </nav>
 
-          {/* Active Folder Content */}
           <div className="nista-settings-content">
             {folder === 'ghost' && (
               <>
-                <div
-                  className="nista-card"
-                  style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}
-                >
-                  <div>
-                    <div style={{ fontWeight: 700, fontSize: 13 }}>Master Ghost Key</div>
-                    <div className="nista-muted">One switch to turn all Ghost Mode protections ON or OFF.</div>
-                  </div>
-                  <button
-                    type="button"
-                    className={`nista-switch ${settings.ghost.enabled ? 'on' : ''}`}
-                    onClick={() => onUpdate({ ghost: { enabled: !settings.ghost.enabled } })}
-                  >
-                    <span className="nista-switch-thumb" />
-                  </button>
+                <div className="nista-card" style={{ marginBottom: 10 }}>
+                  <ToggleRow
+                    title="MASTER_GHOST"
+                    info="Single key to enable or pause all anonymous viewing and privacy protections globally. Persists automatically across account switches."
+                    value={settings.ghost.enabled}
+                    onChange={(v) => onUpdate({ ghost: { enabled: v } })}
+                  />
                 </div>
-
                 <ToggleRow
                   title="Anonymous Stories"
-                  desc="Blocks story & highlight seen markers until you click the Eye button."
+                  info="Blocks story and highlight seen markers (DNR + runtime hook) until you click the manual Eye icon on a Story."
                   value={settings.ghost.hideStorySeen}
                   onChange={(v) => onUpdate({ ghost: { hideStorySeen: v } })}
                 />
                 <ToggleRow
                   title="Auto-View on Story Like"
-                  desc="When you like a story, automatically register your view so it never looks like a bug."
+                  info="When you like a story, temporarily allows the view receipt for 10s so liking never looks anomalous."
                   value={settings.ghost.autoViewOnStoryLike}
                   onChange={(v) => onUpdate({ ghost: { autoViewOnStoryLike: v } })}
                 />
                 <ToggleRow
                   title="Anonymous DMs"
-                  desc="Blocks read receipts over HTTP and WebSocket."
+                  info="Blocks outgoing DM read receipts across HTTP and WebSocket while allowing thread loading."
                   value={settings.ghost.hideDmSeen}
                   onChange={(v) => onUpdate({ ghost: { hideDmSeen: v } })}
                 />
                 <ToggleRow
                   title="Auto-Mark Read on Reply"
-                  desc="Keeps DMs unread until you actually send a reply."
+                  info="Keeps DMs unread while reading; permits one read receipt for that specific thread after you actually send a reply."
                   value={settings.ghost.autoMarkReadOnReply}
                   onChange={(v) => onUpdate({ ghost: { autoMarkReadOnReply: v } })}
                 />
                 <ToggleRow
                   title="Disable Typing Status"
-                  desc="Hides typing indicator while composing DMs."
+                  info="Drops outgoing typing indicator packets over REST, GraphQL, and WebSocket while drafting."
                   value={settings.ghost.hideTypingStatus}
                   onChange={(v) => onUpdate({ ghost: { hideTypingStatus: v } })}
                 />
                 <ToggleRow
                   title="Pause Reels Watch History"
-                  desc="Blocks playback, seen-state, and logging beacons."
+                  info="Blocks explicit Reels seen-state, ads tracking, and client logging beacons without affecting playback."
                   value={settings.ghost.pauseReelsWatchHistory}
                   onChange={(v) => onUpdate({ ghost: { pauseReelsWatchHistory: v } })}
                 />
                 <ToggleRow
-                  title="Anonymous Live Viewing"
-                  desc="Blocks explicit Live heartbeat/join requests."
+                  title="Anonymous Live"
+                  info="Blocks explicit Live heartbeat and viewer-join requests. Note: server-side viewer counts on stream join vary."
                   value={settings.ghost.anonymousLive}
                   onChange={(v) => onUpdate({ ghost: { anonymousLive: v } })}
                 />
                 <ToggleRow
-                  title="Screenshot / Visibility Shield"
-                  desc="Blocks visibilitychange & PrintScreen telemetry listeners."
+                  title="Screenshot Shield"
+                  info="Suppresses page visibilitychange and PrintScreen telemetry listeners on desktop web."
                   value={settings.ghost.disableScreenshotDetection}
                   onChange={(v) => onUpdate({ ghost: { disableScreenshotDetection: v } })}
                 />
                 <ToggleRow
                   title="Strict Lock Mode"
-                  desc="Fail-closed guard for unrecognized seen/read/typing mutations."
+                  info="Aggressively blocks unrecognized GraphQL mutations containing seen/read/typing/heartbeat keywords while preserving Queries and sends."
                   value={settings.ghost.strictLockMode}
                   onChange={(v) => onUpdate({ ghost: { strictLockMode: v } })}
                 />
@@ -207,21 +208,24 @@ export const SettingsPanel: React.FC<Props> = ({
               <>
                 <ToggleRow
                   title="Reel Loop Guard"
-                  desc="Alerts 'You fell into the loop' after scrolling past your limit."
+                  info="Triggers a 'You fell into the loop' reminder after scrolling past your Reel limit."
                   value={settings.loopGuard.enabled}
                   onChange={(v) => onUpdate({ loopGuard: { enabled: v } })}
                 />
-                <div className="nista-row">
-                  <div>
-                    <div style={{ fontWeight: 600, fontSize: 13 }}>Alert After (Reels)</div>
-                    <div className="nista-muted">Recommended: 4 or 5 reels.</div>
+                <div className="nista-row" style={{ padding: '9px 0' }}>
+                  <div style={{ display: 'inline-flex', alignItems: 'center' }}>
+                    <span style={{ fontWeight: 600, fontSize: 12.5 }}>Reel Limit</span>
+                    <span className="nista-help-wrap" tabIndex={0}>
+                      <button type="button" className="nista-help-btn">?</button>
+                      <span className="nista-help-tip">Number of distinct Reels scrolled before Loop Guard interrupts you.</span>
+                    </span>
                   </div>
                   <input
                     type="number"
                     min={2}
                     max={50}
                     className="nista-input"
-                    style={{ width: 72, textAlign: 'center' }}
+                    style={{ width: 68, textAlign: 'center' }}
                     value={settings.loopGuard.reelThreshold}
                     onChange={(e) =>
                       onUpdate({ loopGuard: { reelThreshold: Math.max(2, Number(e.target.value) || 5) } })
@@ -230,31 +234,31 @@ export const SettingsPanel: React.FC<Props> = ({
                 </div>
                 <ToggleRow
                   title="Hide Reels Tab"
-                  desc="Remove Reels from navigation."
+                  info="Removes the Reels navigation shortcut from Instagram links."
                   value={settings.focus.hideReels}
                   onChange={(v) => onUpdate({ focus: { hideReels: v } })}
                 />
                 <ToggleRow
                   title="Hide Explore Tab"
-                  desc="Hide Explore discovery feed."
+                  info="Hides the Explore discovery shortcut."
                   value={settings.focus.hideExplore}
                   onChange={(v) => onUpdate({ focus: { hideExplore: v } })}
                 />
                 <ToggleRow
-                  title="Hide Suggested Accounts"
-                  desc="Clean up suggestion prompts."
+                  title="Hide Suggested"
+                  info="Hides suggested accounts and follow prompts."
                   value={settings.focus.hideSuggested}
                   onChange={(v) => onUpdate({ focus: { hideSuggested: v } })}
                 />
                 <ToggleRow
-                  title="Hide Home Feed Posts"
-                  desc="Stay focused on DMs, search, and profiles."
+                  title="Hide Home Feed"
+                  info="Hides Home timeline posts so you stay focused on research, DMs, or specific profiles."
                   value={settings.focus.hideHomeFeed}
                   onChange={(v) => onUpdate({ focus: { hideHomeFeed: v } })}
                 />
                 <ToggleRow
                   title="Panic Blur (Alt+Shift+B)"
-                  desc="Blurs media and chats until hovered."
+                  info="Blurs feeds, Reels, Stories, and profiles until hovered. DMs and chats remain completely unblurred."
                   value={settings.focus.panicBlur}
                   onChange={(v) => onUpdate({ focus: { panicBlur: v } })}
                 />
@@ -264,28 +268,32 @@ export const SettingsPanel: React.FC<Props> = ({
             {folder === 'downloads' && (
               <>
                 <ToggleRow
-                  title="Prefer Image for Music Stories"
-                  desc="1-click Save grabs a clean still image instead of a 30s music loop."
+                  title="Clean Photo for Music Stories"
+                  info="1-click Save grabs a clean still image instead of a 30s looping music video on music-over-photo stories."
                   value={settings.downloads.preferPhotoForMusicStories}
                   onChange={(v) => onUpdate({ downloads: { preferPhotoForMusicStories: v } })}
                 />
                 <ToggleRow
-                  title="Ask Folder Before Downloading"
-                  desc="Off = instant 1-click download into default folder."
+                  title="Bundle Multi-Files as ZIP"
+                  info="Downloads carousels and bulk profile media as one .zip file so Brave/Chrome never asks for a save location per item."
+                  value={settings.downloads.bundleCarouselAsZip}
+                  onChange={(v) => onUpdate({ downloads: { bundleCarouselAsZip: v } })}
+                />
+                <ToggleRow
+                  title="Ask Folder Before Saving"
+                  info="When ON, prompts category/mode popover before saving. OFF = instant 1-click download."
                   value={settings.downloads.promptCategoryOnClick}
                   onChange={(v) => onUpdate({ downloads: { promptCategoryOnClick: v } })}
                 />
                 <ToggleRow
-                  title="Bundle Multi-File Downloads as ZIP"
-                  desc="Saves carousels & bulk profile media in one .zip so Brave/Chrome never asks for a save location on every single file."
-                  value={settings.downloads.bundleCarouselAsZip}
-                  onChange={(v) => onUpdate({ downloads: { bundleCarouselAsZip: v } })}
+                  title="Auto-Save Stories"
+                  info="Silently saves unseen stories from tracked accounts in the background without sending any view receipt."
+                  value={settings.downloads.autoSaveStories}
+                  onChange={(v) => onUpdate({ downloads: { autoSaveStories: v } })}
                 />
-                <div className="nista-row">
-                  <div>
-                    <div style={{ fontWeight: 600, fontSize: 13 }}>Default Folder</div>
-                    <div className="nista-muted">Downloads/Nista/{settings.downloads.defaultCategory}</div>
-                  </div>
+
+                <div className="nista-row" style={{ padding: '9px 0' }}>
+                  <span style={{ fontWeight: 600, fontSize: 12.5 }}>Default Folder</span>
                   <select
                     className="nista-input"
                     style={{ width: 150 }}
@@ -297,10 +305,11 @@ export const SettingsPanel: React.FC<Props> = ({
                     ))}
                   </select>
                 </div>
-                <div style={{ display: 'flex', gap: 6, marginTop: 10 }}>
+
+                <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
                   <input
                     className="nista-input"
-                    placeholder="Add custom folder category..."
+                    placeholder="Add folder category..."
                     value={newCategory}
                     onChange={(e) => setNewCategory(e.target.value)}
                   />
@@ -314,23 +323,17 @@ export const SettingsPanel: React.FC<Props> = ({
                       setNewCategory('');
                     }}
                   >
-                    Add
+                    + ADD
                   </button>
                 </div>
 
                 <div className="nista-section-label" style={{ paddingLeft: 0, marginTop: 14 }}>
-                  Auto-Save Stories
+                  [AUTO_SAVE_TRACKED_ACCOUNTS]
                 </div>
-                <ToggleRow
-                  title="Save Stories Automatically"
-                  desc="Automatically saves new unseen stories for tracked accounts to Nista/AutoStories/ (checks gently every 30 min)."
-                  value={settings.downloads.autoSaveStories}
-                  onChange={(v) => onUpdate({ downloads: { autoSaveStories: v } })}
-                />
-                <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
+                <div style={{ display: 'flex', gap: 6 }}>
                   <input
                     className="nista-input"
-                    placeholder="Add @username to auto-save stories..."
+                    placeholder="@username"
                     value={newAutoUser}
                     onChange={(e) => setNewAutoUser(e.target.value)}
                   />
@@ -340,15 +343,11 @@ export const SettingsPanel: React.FC<Props> = ({
                     onClick={() => {
                       const clean = newAutoUser.replace(/^@/, '').trim().toLowerCase();
                       if (!clean || settings.downloads.autoSaveStoryUsers.includes(clean)) return;
-                      onUpdate({
-                        downloads: {
-                          autoSaveStoryUsers: [...settings.downloads.autoSaveStoryUsers, clean],
-                        },
-                      });
+                      onUpdate({ downloads: { autoSaveStoryUsers: [...settings.downloads.autoSaveStoryUsers, clean] } });
                       setNewAutoUser('');
                     }}
                   >
-                    Track
+                    TRACK
                   </button>
                   <button
                     type="button"
@@ -356,29 +355,23 @@ export const SettingsPanel: React.FC<Props> = ({
                     disabled={checkingStories || settings.downloads.autoSaveStoryUsers.length === 0}
                     onClick={async () => {
                       setCheckingStories(true);
-                      setAutoStoryStatus('Checking tracked accounts…');
+                      setStatusLine('Checking tracked accounts…');
                       const res = await checkAutoSaveStoriesForUsers(settings.downloads, {
                         force: true,
-                        onUpdateLastChecked: (nextMap) => {
-                          onUpdate({ downloads: { autoSaveLastChecked: nextMap } });
-                        },
+                        onUpdateLastChecked: (nextMap) => onUpdate({ downloads: { autoSaveLastChecked: nextMap } }),
                       });
                       setCheckingStories(false);
-                      setAutoStoryStatus(
-                        `Checked ${res.checked} account${res.checked === 1 ? '' : 's'} · saved ${res.saved} new stor${res.saved === 1 ? 'y' : 'ies'}.`,
-                      );
+                      setStatusLine(`Checked ${res.checked} · saved ${res.saved} new.`);
                     }}
                   >
-                    {checkingStories ? 'Checking…' : 'Check Now'}
+                    {checkingStories ? '...' : 'RUN'}
                   </button>
                 </div>
-                {autoStoryStatus && (
-                  <div className="nista-muted" style={{ marginTop: 6 }}>{autoStoryStatus}</div>
-                )}
+                {statusLine && <div className="nista-muted" style={{ marginTop: 5 }}>{statusLine}</div>}
                 {settings.downloads.autoSaveStoryUsers.length > 0 && (
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 10 }}>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginTop: 8 }}>
                     {settings.downloads.autoSaveStoryUsers.map((u) => (
-                      <span key={u} className="nista-badge" style={{ display: 'inline-flex', alignItems: 'center', gap: 5, padding: '4px 8px' }}>
+                      <span key={u} className="nista-badge" style={{ display: 'inline-flex', alignItems: 'center', gap: 5, padding: '3px 7px' }}>
                         @{u}
                         <button
                           type="button"
@@ -390,7 +383,6 @@ export const SettingsPanel: React.FC<Props> = ({
                             })
                           }
                           style={{ background: 'none', border: 'none', color: 'inherit', cursor: 'pointer', padding: 0, fontWeight: 700 }}
-                          aria-label={`Remove @${u}`}
                         >
                           ×
                         </button>
@@ -405,35 +397,59 @@ export const SettingsPanel: React.FC<Props> = ({
               <>
                 <ToggleRow
                   title="Anti-Delete DM Vault"
-                  desc="Preserves unsent/deleted messages locally."
+                  info="Persists incoming and outgoing DMs in local IndexedDB so unsent messages stay readable with timestamp."
                   value={settings.vault.enabled}
                   onChange={(v) => onUpdate({ vault: { enabled: v } })}
                 />
                 <ToggleRow
-                  title="Track Story Viewers Timeline"
-                  desc="Records first-detected timestamp when each viewer appears on your Story."
+                  title="Track Story Viewers"
+                  info="Records each viewer's first-detected timestamp when you open your Story's Viewers list."
                   value={settings.vault.trackOwnStoryViewers}
                   onChange={(v) => onUpdate({ vault: { trackOwnStoryViewers: v } })}
                 />
                 <ToggleRow
+                  title="Inline Viewer Timestamps"
+                  info="Displays the detected timestamp directly inside the empty right space of Instagram's native Viewers dialog."
+                  value={settings.vault.showInlineViewerTimes}
+                  onChange={(v) => onUpdate({ vault: { showInlineViewerTimes: v } })}
+                />
+                <ToggleRow
+                  title="Track Like / Unlike Changes"
+                  info="Flags viewers who previously liked your story and later unliked it inside the Viewers dialog and Vault."
+                  value={settings.vault.trackLikeChanges}
+                  onChange={(v) => onUpdate({ vault: { trackLikeChanges: v } })}
+                />
+                <ToggleRow
                   title="Ghost Story History"
-                  desc="Keeps a local list of stories opened while Ghost Mode is ON."
+                  info="Logs stories viewed while Ghost Mode was protecting your account locally."
                   value={settings.vault.keepStoryGhostHistory}
                   onChange={(v) => onUpdate({ vault: { keepStoryGhostHistory: v } })}
                 />
                 <ToggleRow
-                  title="Cache DM Media Locally"
-                  desc="Keeps small images/voice notes inside local LRU cache."
+                  title="Local DM Media Cache"
+                  info="Caches small images and voice notes locally before Instagram CDN links expire."
                   value={settings.vault.cacheMediaLocally}
                   onChange={(v) => onUpdate({ vault: { cacheMediaLocally: v } })}
                 />
+                <div className="nista-row" style={{ padding: '12px 0' }}>
+                  <span style={{ fontSize: 12, color: 'var(--n-muted)' }}>Reset Story Viewer timestamps to start fresh</span>
+                  <button
+                    type="button"
+                    className="nista-btn danger"
+                    onClick={async () => {
+                      await clearStoryViewers();
+                      setStatusLine('Story viewer timestamps cleared — fresh capture starts next open.');
+                    }}
+                  >
+                    <Trash2 size={12} /> RESET
+                  </button>
+                </div>
+                {statusLine && <div className="nista-muted">{statusLine}</div>}
               </>
             )}
 
             {folder === 'appearance' && (
               <>
-                <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 4 }}>Theme</div>
-                <div className="nista-muted">Applies smoothly across both Nista and Instagram Web.</div>
                 <div className="nista-theme-grid" style={{ marginBottom: 14 }}>
                   {THEMES.map((t) => (
                     <button
@@ -443,76 +459,65 @@ export const SettingsPanel: React.FC<Props> = ({
                       style={{ background: t.bg, color: t.fg }}
                       onClick={() => onUpdate({ focus: { theme: t.id } })}
                     >
-                      <div style={{ fontWeight: 700, fontSize: 12 }}>{t.name}</div>
-                      <div style={{ fontSize: 10, opacity: 0.7 }}>{t.desc}</div>
+                      <div style={{ fontWeight: 700, fontSize: 11 }}>{t.name}</div>
+                      <div style={{ fontSize: 9.5, opacity: 0.7 }}>{t.desc}</div>
                     </button>
                   ))}
                 </div>
 
                 <ToggleRow
                   title="Show Instagram Sidebar"
-                  desc="Keep Instagram's native left navigation bar visible alongside Nista."
+                  info="OFF hides Instagram's duplicate native left sidebar so only Nista's single hover-expand rail appears."
                   value={settings.ux.showInstagramSidebar}
                   onChange={(v) => onUpdate({ ux: { showInstagramSidebar: v } })}
                 />
                 <ToggleRow
-                  title="Auto-Loop Story Videos"
-                  desc="Keeps video/reel stories looping until you click next instead of auto-advancing."
-                  value={settings.ux.loopStories}
-                  onChange={(v) => onUpdate({ ux: { loopStories: v } })}
-                />
-                <ToggleRow
                   title="Hover Video Controls"
-                  desc="Show draggable seek bar, Repost, Pin, Open Tab, and Download on hover."
+                  info="Reveals top draggable seek bar, Repost, Pin, Open Raw Tab, and Download only on hover."
                   value={settings.ux.videoControlsEnabled}
                   onChange={(v) => onUpdate({ ux: { videoControlsEnabled: v } })}
                 />
                 <ToggleRow
-                  title="Compact Posting Dates (Click to Copy)"
-                  desc="Shows numeric date + time without year. Click the date itself to copy."
+                  title="Auto-Loop Story Videos"
+                  info="Loops Reel/video Stories continuously until you click next instead of auto-advancing."
+                  value={settings.ux.loopStories}
+                  onChange={(v) => onUpdate({ ux: { loopStories: v } })}
+                />
+                <ToggleRow
+                  title="Compact Numeric Dates"
+                  info="Shows localized numeric date + time with no month word or year. Click the date to copy."
                   value={settings.ux.exactDatesEnabled}
                   onChange={(v) => onUpdate({ ux: { exactDatesEnabled: v } })}
                 />
                 <ToggleRow
-                  title="Show Date Inline"
-                  desc="Off = hover tooltip only."
+                  title="Inline Date Display"
+                  info="OFF displays exact date as a hover tooltip only."
                   value={settings.ux.exactDateInline}
                   onChange={(v) => onUpdate({ ux: { exactDateInline: v } })}
                 />
                 <ToggleRow
-                  title="24-Hour Time Format"
-                  desc="15:11 instead of 3:11 PM."
+                  title="24-Hour Time"
+                  info="Displays 15:11 instead of 3:11 PM."
                   value={settings.ux.exactDate24h}
                   onChange={(v) => onUpdate({ ux: { exactDate24h: v } })}
                 />
                 <ToggleRow
                   title="Unlock Text Selection"
-                  desc="Select & copy captions, comments, and bios natively."
+                  info="Lets you select and copy captions, comments, and bios natively."
                   value={settings.ux.copyToolsEnabled}
                   onChange={(v) => onUpdate({ ux: { copyToolsEnabled: v } })}
                 />
-                <div className="nista-row">
-                  <div>
-                    <div style={{ fontWeight: 600, fontSize: 13 }}>Profile Avatar & Downloads</div>
-                    <div className="nista-muted">
-                      Clicking a profile picture opens their Story natively. Use the download button beside any username for HD avatar, stories, highlights, photos, reels, or ZIP.
-                    </div>
-                  </div>
-                </div>
                 <ToggleRow
                   title="Remember Reels Volume"
-                  desc="Prevents Instagram from blasting audio back to 100%."
+                  info="Prevents Instagram from resetting Reels audio back to full volume."
                   value={settings.ux.rememberReelsVolume}
                   onChange={(v) => onUpdate({ ux: { rememberReelsVolume: v } })}
                 />
-                <div className="nista-row">
-                  <div>
-                    <div style={{ fontWeight: 600, fontSize: 13 }}>Reels Speed</div>
-                    <div className="nista-muted">Playback speed multiplier.</div>
-                  </div>
+                <div className="nista-row" style={{ padding: '9px 0' }}>
+                  <span style={{ fontWeight: 600, fontSize: 12.5 }}>Reels Speed</span>
                   <select
                     className="nista-input"
-                    style={{ width: 88 }}
+                    style={{ width: 82 }}
                     value={String(settings.ux.reelsPlaybackRate)}
                     onChange={(e) => onUpdate({ ux: { reelsPlaybackRate: Number(e.target.value) || 1 } })}
                   >
