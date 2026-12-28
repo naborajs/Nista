@@ -61,6 +61,55 @@ export function formatShortDate(epochMs: number): string {
   return date.toISOString().slice(0, 10);
 }
 
+// Filesystem-safe local timestamp for filenames (e.g. "2026-12-28_20-34-16")
+export function formatTimestampForFile(epochMs: number): string {
+  if (!Number.isFinite(epochMs) || epochMs <= 0) return formatShortDate(Date.now()) || 'date';
+  const d = new Date(epochMs);
+  if (Number.isNaN(d.getTime())) return formatShortDate(Date.now()) || 'date';
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}_${p(d.getHours())}-${p(d.getMinutes())}-${p(d.getSeconds())}`;
+}
+
+export type NistaMediaFolderKind =
+  | 'Stories'
+  | 'Posts'
+  | 'Reels'
+  | 'Videos'
+  | 'Highlights'
+  | 'Profiles'
+  | 'Audio'
+  | 'Pinned';
+
+/**
+ * Canonical organized folder path under Downloads/Nista/ (or a user-picked bulk folder):
+ *   Nista/Stories/@username/
+ *   Nista/Stories/@username/AutoSaved/
+ *   Nista/Highlights/@username/<HighlightTitle>/
+ *   Nista/Posts/@username/Single/
+ *   Nista/Posts/@username/Carousels/<date>_<code>/
+ *   Nista/Reels/@username/
+ *   Nista/Videos/@username/
+ *   Nista/Profiles/@username/
+ *   Nista/Audio/@username/
+ *   Nista/Pinned/@username/
+ */
+export function buildStructuredPath(
+  kind: NistaMediaFolderKind,
+  username?: string,
+  sub?: string,
+): string {
+  const cleanUser = sanitizeFolderName((username || 'instagram').replace(/^@+/, '')) || 'instagram';
+  const userSeg = `@${cleanUser}`;
+  const cleanSub = sub
+    ? sub
+        .split('/')
+        .map((s) => sanitizeFolderName(s))
+        .filter(Boolean)
+        .join('/')
+    : '';
+  return cleanSub ? `${kind}/${userSeg}/${cleanSub}` : `${kind}/${userSeg}`;
+}
+
 // Pick the highest-resolution URL from an <img> srcset attribute (handles w & x descriptors and IG CDN URLs).
 export function pickBestSrcset(
   srcset?: string | null,
