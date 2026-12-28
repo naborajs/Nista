@@ -233,7 +233,7 @@ export const Sidebar: React.FC<Props> = ({
   return (
     <>
       <aside
-        className={`nista-sidebar ${resizing ? 'resizing' : ''}`}
+        className={`nista-sidebar ${collapsed ? 'hover-rail' : ''} ${resizing ? 'resizing' : ''}`}
         style={{ width: sidebarWidth }}
       >
         {!collapsed && (
@@ -243,14 +243,20 @@ export const Sidebar: React.FC<Props> = ({
         {/* Top Bar: [Account avatar + username v] | [Ghost] | [Theme] | [Hamburger] | [Collapse] */}
         <div className="nista-topbar">
           {collapsed ? (
-            <button
-              type="button"
-              className="nista-logo-btn"
-              onClick={() => onUpdate({ ux: { sidebarCollapsed: false } })}
-              title="Expand Nista"
-            >
-              <Ghost size={17} />
-            </button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, width: '100%' }}>
+              <button
+                type="button"
+                className="nista-logo-btn"
+                style={{ margin: 0, flexShrink: 0 }}
+                onClick={() => onUpdate({ ux: { sidebarCollapsed: false } })}
+                title="Pin sidebar open"
+              >
+                <Ghost size={20} />
+              </button>
+              <span className="nista-label-text" style={{ fontWeight: 700, fontSize: 14, letterSpacing: '-0.01em' }}>
+                Nista
+              </span>
+            </div>
           ) : (
             <>
               <button
@@ -358,12 +364,22 @@ export const Sidebar: React.FC<Props> = ({
                 src={displayAvatar}
                 alt={displayUser}
                 className="nista-avatar"
-                style={{ width: 18, height: 18, fontSize: 10 }}
+                style={{ width: collapsed ? 22 : 18, height: collapsed ? 22 : 18, fontSize: 10 }}
               />
             ) : (
-              <User size={16} />
+              <User size={collapsed ? 20 : 16} />
             )}
-            {!collapsed && <span>Profile</span>}
+            <span className={collapsed ? 'nista-label-text' : undefined}>Profile</span>
+          </button>
+
+          <button
+            type="button"
+            className="nista-nav-item"
+            onClick={onOpenStoryStudio}
+            title="Add Story (Story Studio)"
+          >
+            <PlusSquare size={collapsed ? 20 : 16} />
+            <span className={collapsed ? 'nista-label-text' : undefined}>Add Story</span>
           </button>
 
           <button
@@ -372,7 +388,8 @@ export const Sidebar: React.FC<Props> = ({
             onClick={() => onNavigate('/')}
             title="Home"
           >
-            <Home size={16} /> {!collapsed && <span>Home</span>}
+            <Home size={collapsed ? 20 : 16} />
+            <span className={collapsed ? 'nista-label-text' : undefined}>Home</span>
           </button>
 
           <button
@@ -381,18 +398,14 @@ export const Sidebar: React.FC<Props> = ({
             onClick={() => onNavigate('/reels/')}
             title="Reels"
           >
-            <Film size={16} />
-            {!collapsed && (
-              <>
-                <span>Reels</span>
-                {settings.loopGuard.enabled && (
-                  <span
-                    className={`nista-badge ${reelCount >= settings.loopGuard.reelThreshold ? 'danger' : ''}`}
-                  >
-                    {reelCount}/{settings.loopGuard.reelThreshold}
-                  </span>
-                )}
-              </>
+            <Film size={collapsed ? 20 : 16} />
+            <span className={collapsed ? 'nista-label-text' : undefined}>Reels</span>
+            {!collapsed && settings.loopGuard.enabled && (
+              <span
+                className={`nista-badge ${reelCount >= settings.loopGuard.reelThreshold ? 'danger' : ''}`}
+              >
+                {reelCount}/{settings.loopGuard.reelThreshold}
+              </span>
             )}
           </button>
 
@@ -402,7 +415,8 @@ export const Sidebar: React.FC<Props> = ({
             onClick={() => onNavigate('/direct/inbox/')}
             title="Messages"
           >
-            <MessageCircle size={16} /> {!collapsed && <span>Messages</span>}
+            <MessageCircle size={collapsed ? 20 : 16} />
+            <span className={collapsed ? 'nista-label-text' : undefined}>Messages</span>
           </button>
 
           <button
@@ -411,7 +425,8 @@ export const Sidebar: React.FC<Props> = ({
             onClick={() => onNavigate('/explore/')}
             title="Explore"
           >
-            <Compass size={16} /> {!collapsed && <span>Explore</span>}
+            <Compass size={collapsed ? 20 : 16} />
+            <span className={collapsed ? 'nista-label-text' : undefined}>Explore</span>
           </button>
 
           <button
@@ -420,7 +435,8 @@ export const Sidebar: React.FC<Props> = ({
             onClick={() => triggerIgSidebarControl('Notifications')}
             title="Notifications"
           >
-            <Heart size={16} /> {!collapsed && <span>Notifications</span>}
+            <Heart size={collapsed ? 20 : 16} />
+            <span className={collapsed ? 'nista-label-text' : undefined}>Notifications</span>
           </button>
 
           <button
@@ -429,7 +445,8 @@ export const Sidebar: React.FC<Props> = ({
             onClick={() => triggerIgSidebarControl('Search', '/explore/')}
             title="Search"
           >
-            <Search size={16} /> {!collapsed && <span>Search</span>}
+            <Search size={collapsed ? 20 : 16} />
+            <span className={collapsed ? 'nista-label-text' : undefined}>Search</span>
           </button>
 
           {!collapsed && <div className="nista-section-label">Tools</div>}
@@ -437,25 +454,12 @@ export const Sidebar: React.FC<Props> = ({
           <button
             type="button"
             className="nista-nav-item"
-            onClick={onOpenStoryStudio}
-            title="Story Studio"
-          >
-            <PlusSquare size={16} /> {!collapsed && <span>Story</span>}
-          </button>
-
-          <button
-            type="button"
-            className="nista-nav-item"
             onClick={() => onOpenVault('pinned')}
             title="Pinned posts"
           >
-            <Bookmark size={16} />
-            {!collapsed && (
-              <>
-                <span>Pinned posts</span>
-                {pinnedCount > 0 && <span className="nista-badge">{pinnedCount}</span>}
-              </>
-            )}
+            <Bookmark size={collapsed ? 20 : 16} />
+            <span className={collapsed ? 'nista-label-text' : undefined}>Pinned posts</span>
+            {!collapsed && pinnedCount > 0 && <span className="nista-badge">{pinnedCount}</span>}
           </button>
 
           <button
@@ -464,13 +468,9 @@ export const Sidebar: React.FC<Props> = ({
             onClick={() => onOpenVault('downloads')}
             title="Downloads"
           >
-            <Download size={16} />
-            {!collapsed && (
-              <>
-                <span>Downloads</span>
-                {downloadCount > 0 && <span className="nista-badge">{downloadCount}</span>}
-              </>
-            )}
+            <Download size={collapsed ? 20 : 16} />
+            <span className={collapsed ? 'nista-label-text' : undefined}>Downloads</span>
+            {!collapsed && downloadCount > 0 && <span className="nista-badge">{downloadCount}</span>}
           </button>
 
           <button
@@ -479,7 +479,8 @@ export const Sidebar: React.FC<Props> = ({
             onClick={() => onOpenVault('viewers')}
             title="Story Viewers Timeline"
           >
-            <Eye size={16} /> {!collapsed && <span>Story Viewers</span>}
+            <Eye size={collapsed ? 20 : 16} />
+            <span className={collapsed ? 'nista-label-text' : undefined}>Story Viewers</span>
           </button>
 
           <button
@@ -488,13 +489,9 @@ export const Sidebar: React.FC<Props> = ({
             onClick={() => onOpenVault('deleted')}
             title="Deleted DMs Vault"
           >
-            <Archive size={16} />
-            {!collapsed && (
-              <>
-                <span>DM Vault</span>
-                {deletedCount > 0 && <span className="nista-badge danger">{deletedCount}</span>}
-              </>
-            )}
+            <Archive size={collapsed ? 20 : 16} />
+            <span className={collapsed ? 'nista-label-text' : undefined}>DM Vault</span>
+            {!collapsed && deletedCount > 0 && <span className="nista-badge danger">{deletedCount}</span>}
           </button>
 
           <button
@@ -503,7 +500,8 @@ export const Sidebar: React.FC<Props> = ({
             onClick={() => onOpenVault('stories')}
             title="Ghost History"
           >
-            <History size={16} /> {!collapsed && <span>Ghost History</span>}
+            <History size={collapsed ? 20 : 16} />
+            <span className={collapsed ? 'nista-label-text' : undefined}>Ghost History</span>
           </button>
 
           <button
@@ -512,7 +510,8 @@ export const Sidebar: React.FC<Props> = ({
             onClick={() => onOpenVault('replies')}
             title="Replies & Notes"
           >
-            <MessageSquarePlus size={16} /> {!collapsed && <span>Replies & Notes</span>}
+            <MessageSquarePlus size={collapsed ? 20 : 16} />
+            <span className={collapsed ? 'nista-label-text' : undefined}>Replies & Notes</span>
           </button>
 
           <button
@@ -521,13 +520,9 @@ export const Sidebar: React.FC<Props> = ({
             onClick={onOpenSettings}
             title="Settings"
           >
-            <Settings size={16} />
-            {!collapsed && (
-              <>
-                <span>Settings</span>
-                <span className="nista-badge">{featureCounts.active}</span>
-              </>
-            )}
+            <Settings size={collapsed ? 20 : 16} />
+            <span className={collapsed ? 'nista-label-text' : undefined}>Settings</span>
+            {!collapsed && <span className="nista-badge">{featureCounts.active}</span>}
           </button>
         </div>
 
