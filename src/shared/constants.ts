@@ -55,7 +55,7 @@ export const DEFAULT_SETTINGS: NistaSettings = {
   downloads: {
     defaultCategory: 'Research',
     categories: DEFAULT_DOWNLOAD_CATEGORIES,
-    bundleCarouselAsZip: false,
+    bundleCarouselAsZip: true,
     promptCategoryOnClick: false,
     preferPhotoForMusicStories: true,
     autoSaveStories: true,
@@ -84,6 +84,7 @@ export const DEFAULT_SETTINGS: NistaSettings = {
     reelsPlaybackRate: 1,
     showInstagramSidebar: false,
     videoControlsEnabled: true,
+    loopStories: true,
   },
 };
 
@@ -178,6 +179,7 @@ export function countActiveFeatures(s: NistaSettings): {
     s.ux.profileZoomEnabled,
     s.ux.rememberReelsVolume,
     s.ux.videoControlsEnabled,
+    s.ux.loopStories,
   ];
   const cnt = (arr: boolean[]) => ({ active: arr.filter(Boolean).length, total: arr.length });
   const ghostActive = s.ghost.enabled ? cnt(ghostFlags) : { active: 0, total: ghostFlags.length };
