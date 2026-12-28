@@ -279,21 +279,22 @@ export function buildPageStylesCss(
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      width: 30px;
-      height: 30px;
-      margin-left: 6px;
+      width: 32px;
+      height: 32px;
+      margin-left: 4px;
       padding: 0;
       border-radius: 8px;
-      border: 1px solid rgba(255, 255, 255, 0.14);
+      border: none;
       background: transparent;
       color: ${theme === 'cream-white' ? '#141414' : '#f5f5f5'};
       cursor: pointer;
       vertical-align: middle;
-      transition: background 0.14s ease, border-color 0.14s ease, transform 0.1s ease;
+      opacity: 0.9;
+      transition: opacity 0.14s ease, background 0.14s ease, transform 0.1s ease;
     }
     .nista-profile-dl-btn:hover {
+      opacity: 1;
       background: ${theme === 'cream-white' ? 'rgba(0, 0, 0, 0.08)' : 'rgba(255, 255, 255, 0.1)'};
-      border-color: ${theme === 'cream-white' ? 'rgba(0, 0, 0, 0.28)' : 'rgba(255, 255, 255, 0.28)'};
     }
     .nista-profile-dl-btn:active {
       transform: scale(0.92);
