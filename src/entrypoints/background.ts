@@ -1,9 +1,13 @@
 import JSZip from 'jszip';
 import { syncDnrRules } from '../ghost/dnr-rules';
-import { clearDownloadLog, getDownloadLog, logDownload } from '../storage/db';
+import { clearDownloadLog, getDownloadCount, getDownloadLog, logDownload } from '../storage/db';
 import {
+  autoCaptureCurrentProfile,
+  beginAddAccountFlow,
   deleteProfile,
+  isCookieSwitchInProgress,
   listProfiles,
+  logoutCurrentSession,
   saveCurrentProfile,
   switchToProfile,
   updateProfileMeta,
@@ -126,6 +130,7 @@ function updateBadge(blockedCount: number, ghostEnabled: boolean): void {
 }
 
 let storyBypassTimer: ReturnType<typeof setTimeout> | null = null;
+let cookieCaptureTimer: ReturnType<typeof setTimeout> | null = null;
 
 async function fetchActiveIgUserMeta(): Promise<{ username?: string; fullName?: string; avatarUrl?: string }> {
   try {
@@ -138,6 +143,10 @@ async function fetchActiveIgUserMeta(): Promise<{ username?: string; fullName?: 
     };
     if (csrfCookie?.value) headers['x-csrftoken'] = csrfCookie.value;
 
+    let username: string | undefined;
+    let fullName: string | undefined;
+    let avatarUrl: string | undefined;
+
     const r1 = await fetch(`https://www.instagram.com/api/v1/users/${uidCookie.value}/info/`, {
       credentials: 'include',
       headers,
@@ -145,17 +154,75 @@ async function fetchActiveIgUserMeta(): Promise<{ username?: string; fullName?: 
     if (r1.ok) {
       const json = (await r1.json()) as { user?: { username?: string; full_name?: string; profile_pic_url?: string } };
       if (json.user?.username) {
-        return {
-          username: json.user.username,
-          fullName: json.user.full_name,
-          avatarUrl: json.user.profile_pic_url,
-        };
+        username = json.user.username;
+        fullName = json.user.full_name;
+        avatarUrl = json.user.profile_pic_url;
       }
     }
+
+    if (!username || !avatarUrl) {
+      const r2 = await fetch('https://www.instagram.com/api/v1/accounts/current_user/?edit=true', {
+        credentials: 'include',
+        headers,
+      });
+      if (r2.ok) {
+        const json = (await r2.json()) as { user?: { username?: string; full_name?: string; profile_pic_url?: string } };
+        if (json.user) {
+          username = username || json.user.username;
+          fullName = fullName || json.user.full_name;
+          avatarUrl = avatarUrl || json.user.profile_pic_url;
+        }
+      }
+    }
+
+    return { username, fullName, avatarUrl };
   } catch {
     // fallback empty
   }
   return {};
+}
+
+async function autoCaptureActiveSession(hint?: {
+  username?: string;
+  fullName?: string;
+  avatarUrl?: string;
+  source?: 'api' | 'dom';
+  expectedUserId?: string;
+}) {
+  if (isCookieSwitchInProgress()) return null;
+  const cookies = await chrome.cookies.getAll({ domain: 'instagram.com' });
+  const uidCookie = cookies.find((c) => c.name === 'ds_user_id');
+  const sessionCookie = cookies.find((c) => c.name === 'sessionid');
+  if (!uidCookie?.value || !sessionCookie?.value) return null;
+
+  const initialUid = uidCookie.value;
+  if (hint?.expectedUserId && hint.expectedUserId !== initialUid) return null;
+
+  const existing = (await listProfiles()).find((p) => p.meta.id === initialUid)?.meta;
+  const existingName = existing?.username ?? '';
+  const hasRealStoredUsername =
+    Boolean(existingName) &&
+    existingName.toLowerCase() !== 'account' &&
+    !/^@?user_[0-9a-z_-]+$/i.test(existingName) &&
+    !/^ig_[0-9a-z_-]+$/i.test(existingName);
+
+  const isDomHint = hint?.source === 'dom';
+  const needsRemoteMeta =
+    !hasRealStoredUsername ||
+    !existing?.avatarUrl ||
+    (!isDomHint && (!hint?.username || !hint?.avatarUrl));
+
+  const fetched = needsRemoteMeta ? await fetchActiveIgUserMeta() : {};
+  if (isCookieSwitchInProgress()) return null;
+
+  const hasApiMeta = Boolean(fetched.username || fetched.avatarUrl || fetched.fullName);
+  return autoCaptureCurrentProfile({
+    username: fetched.username || hint?.username,
+    fullName: fetched.fullName || hint?.fullName,
+    avatarUrl: fetched.avatarUrl || hint?.avatarUrl,
+    source: hasApiMeta ? 'api' : (hint?.source ?? 'api'),
+    expectedUserId: hint?.expectedUserId ?? initialUid,
+  });
 }
 
 async function publishStoryPhotoFromDataUrl(
@@ -246,12 +313,30 @@ export default defineBackground(() => {
     const settings = await loadSettings();
     await syncDnrRules(settings.ghost).catch(() => false);
     updateBadge(0, settings.ghost.enabled);
+    await autoCaptureActiveSession().catch(() => null);
   };
 
   void initSync();
   watchSettings((next) => {
     void syncDnrRules(next.ghost).catch(() => false);
     updateBadge(0, next.ghost.enabled);
+  });
+
+  chrome.cookies?.onChanged?.addListener((changeInfo) => {
+    if (changeInfo.removed) return;
+    if (isCookieSwitchInProgress()) return;
+    const domain = changeInfo.cookie.domain || '';
+    const name = changeInfo.cookie.name || '';
+    if (!domain.includes('instagram.com')) return;
+    if (name !== 'ds_user_id' && name !== 'sessionid') return;
+
+    if (cookieCaptureTimer) clearTimeout(cookieCaptureTimer);
+    cookieCaptureTimer = setTimeout(() => {
+      cookieCaptureTimer = null;
+      if (!isCookieSwitchInProgress()) {
+        void autoCaptureActiveSession().catch(() => null);
+      }
+    }, 1200);
   });
 
   chrome.runtime.onMessage.addListener((msg: BgMessage, _sender, sendResponse) => {
@@ -271,7 +356,8 @@ export default defineBackground(() => {
           }
           case 'NISTA_DOWNLOAD_SINGLE': {
             const res = await handleSingleDownload(msg.payload);
-            sendResponse(res);
+            const count = await getDownloadCount().catch(() => 0);
+            sendResponse({ ...res, count });
             return;
           }
           case 'NISTA_DOWNLOAD_BATCH': {
@@ -283,7 +369,8 @@ export default defineBackground(() => {
               msg.asZip,
               msg.zipName,
             );
-            sendResponse(res);
+            const count = await getDownloadCount().catch(() => 0);
+            sendResponse({ ...res, count });
             return;
           }
           case 'NISTA_FETCH_DATA_URL': {
@@ -292,8 +379,23 @@ export default defineBackground(() => {
             return;
           }
           case 'NISTA_PROFILES_LIST': {
+            if (!isCookieSwitchInProgress()) {
+              await autoCaptureActiveSession().catch(() => null);
+            }
             const profiles = await listProfiles();
             sendResponse({ ok: true, profiles });
+            return;
+          }
+          case 'NISTA_PROFILES_AUTO_CAPTURE': {
+            const meta = await autoCaptureActiveSession({
+              username: msg.username,
+              fullName: msg.fullName,
+              avatarUrl: msg.avatarUrl,
+              source: msg.source ?? 'dom',
+              expectedUserId: msg.expectedUserId,
+            });
+            const profiles = await listProfiles();
+            sendResponse({ ok: true, meta, profiles });
             return;
           }
           case 'NISTA_PROFILES_SAVE_CURRENT': {
@@ -313,6 +415,27 @@ export default defineBackground(() => {
           case 'NISTA_PROFILES_SWITCH': {
             const meta = await switchToProfile(msg.profileId);
             sendResponse({ ok: true, meta });
+            return;
+          }
+          case 'NISTA_PROFILES_ADD_ACCOUNT': {
+            const uidCookie = await chrome.cookies.get({
+              url: 'https://www.instagram.com/',
+              name: 'ds_user_id',
+            });
+            const meta = await fetchActiveIgUserMeta();
+            await beginAddAccountFlow({
+              ...meta,
+              source: 'api',
+              expectedUserId: uidCookie?.value,
+            });
+            const profiles = await listProfiles();
+            sendResponse({ ok: true, profiles });
+            return;
+          }
+          case 'NISTA_PROFILES_LOGOUT': {
+            await logoutCurrentSession();
+            const profiles = await listProfiles();
+            sendResponse({ ok: true, profiles });
             return;
           }
           case 'NISTA_PROFILES_DELETE': {
@@ -347,9 +470,14 @@ export default defineBackground(() => {
             sendResponse({ ok: true, log });
             return;
           }
+          case 'NISTA_GET_DOWNLOAD_COUNT': {
+            const count = await getDownloadCount();
+            sendResponse({ ok: true, count });
+            return;
+          }
           case 'NISTA_CLEAR_DOWNLOAD_LOG': {
             await clearDownloadLog();
-            sendResponse({ ok: true });
+            sendResponse({ ok: true, count: 0 });
             return;
           }
           case 'NISTA_TEMP_ALLOW_STORY_SEEN': {
