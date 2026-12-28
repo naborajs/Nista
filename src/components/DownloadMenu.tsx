@@ -1,0 +1,143 @@
+import React, { useState } from 'react';
+import { Download, ExternalLink, Film, FolderOpen, Image as ImageIcon, Layers, Music, X } from 'lucide-react';
+import type { ActiveMediaContext } from '../features/media-actions';
+import type { DownloadSettings } from '../shared/types';
+
+interface Props {
+  ctx: ActiveMediaContext;
+  anchorRect: DOMRect;
+  downloadSettings: DownloadSettings;
+  onAction: (mode: 'photo' | 'video' | 'audio' | 'all', category: string, reason?: string) => void;
+  onOpenExternal: (url: string) => void;
+  onClose: () => void;
+}
+
+export const DownloadMenu: React.FC<Props> = ({
+  ctx,
+  anchorRect,
+  downloadSettings,
+  onAction,
+  onOpenExternal,
+  onClose,
+}) => {
+  const [category, setCategory] = useState(downloadSettings.defaultCategory || 'Research');
+  const [reason, setReason] = useState('');
+
+  const top = Math.min(window.innerHeight - 310, Math.max(12, anchorRect.bottom + 8));
+  const left = Math.min(window.innerWidth - 270, Math.max(12, anchorRect.right - 252));
+
+  return (
+    <div className="nista-popover" style={{ top, left, width: 256 }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+        <div>
+          <div style={{ fontWeight: 700, fontSize: 12 }}>Download @{ctx.username}</div>
+          <div className="nista-muted">
+            {ctx.isStory ? (ctx.hasMusicOrAudio ? 'Music story' : 'Story') : ctx.allSlides.length > 1 ? `Carousel · ${ctx.allSlides.length} slides` : 'Media'}
+          </div>
+        </div>
+        <button type="button" className="nista-icon-pill" style={{ width: 24, height: 24 }} onClick={onClose}>
+          <X size={13} />
+        </button>
+      </div>
+
+      <div style={{ marginBottom: 8 }}>
+        <div className="nista-muted" style={{ marginBottom: 4, display: 'flex', alignItems: 'center', gap: 4 }}>
+          <FolderOpen size={11} /> Save folder / category
+        </div>
+        <select
+          className="nista-input"
+          value={category}
+          onChange={(e) => setCategory(e.target.value)}
+        >
+          {downloadSettings.categories.map((cat) => (
+            <option key={cat} value={cat} style={{ background: '#111', color: '#fff' }}>
+              Nista/{cat}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      <div style={{ marginBottom: 10 }}>
+        <input
+          className="nista-input"
+          placeholder="Optional note: why saving?"
+          value={reason}
+          onChange={(e) => setReason(e.target.value)}
+        />
+      </div>
+
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+        {(ctx.currentImageUrl || ctx.currentVideoUrl) && (
+          <button
+            type="button"
+            className="nista-btn primary"
+            onClick={() => {
+              onAction('photo', category, reason.trim() || undefined);
+              onClose();
+            }}
+          >
+            <ImageIcon size={14} /> Download as Photo
+          </button>
+        )}
+
+        {ctx.currentVideoUrl && (
+          <button
+            type="button"
+            className="nista-btn"
+            onClick={() => {
+              onAction('video', category, reason.trim() || undefined);
+              onClose();
+            }}
+          >
+            <Film size={14} /> Download as Video (MP4)
+          </button>
+        )}
+
+        {ctx.audioUrl && (
+          <button
+            type="button"
+            className="nista-btn"
+            onClick={() => {
+              onAction('audio', category, reason.trim() || undefined);
+              onClose();
+            }}
+          >
+            <Music size={14} /> Download Audio Only
+          </button>
+        )}
+
+        {ctx.allSlides.length > 1 && (
+          <button
+            type="button"
+            className="nista-btn"
+            onClick={() => {
+              onAction('all', category, reason.trim() || undefined);
+              onClose();
+            }}
+          >
+            <Layers size={14} /> Download All ({ctx.allSlides.length})
+            {downloadSettings.bundleCarouselAsZip ? ' .ZIP' : ''}
+          </button>
+        )}
+
+        {(ctx.currentImageUrl || ctx.currentVideoUrl) && (
+          <button
+            type="button"
+            className="nista-btn"
+            onClick={() => {
+              const target = ctx.currentVideoUrl && !ctx.hasMusicOrAudio ? ctx.currentVideoUrl : ctx.currentImageUrl || ctx.currentVideoUrl!;
+              onOpenExternal(target);
+              onClose();
+            }}
+          >
+            <ExternalLink size={14} /> Open in New Tab
+          </button>
+        )}
+
+        <div className="nista-muted" style={{ textAlign: 'center', marginTop: 2 }}>
+          <Download size={10} style={{ verticalAlign: 'middle' }} /> 100% local · zero limits
+        </div>
+      </div>
+    </div>
+  );
+};
