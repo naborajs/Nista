@@ -69,6 +69,8 @@ export interface UxSettings {
   rememberReelsVolume: boolean;
   lastReelsVolume: number;
   reelsPlaybackRate: number;
+  showInstagramSidebar: boolean;
+  videoControlsEnabled: boolean;
 }
 
 export interface NistaSettings {
@@ -186,6 +188,17 @@ export interface DownloadLogEntry {
   at: number;
 }
 
+export interface PinnedItem {
+  key: string; // shortcode or storyId
+  kind: 'post' | 'reel' | 'story';
+  username: string;
+  postUrl: string;
+  mediaUrl?: string;
+  thumbnailUrl?: string;
+  caption?: string;
+  pinnedAt: number;
+}
+
 export interface QuickReplyTemplate {
   id: string;
   label: string;
@@ -256,7 +269,18 @@ export type BgMessage =
   | { type: 'NISTA_UPDATE_BADGE'; blockedCount: number; ghostEnabled: boolean }
   | { type: 'NISTA_OPEN_TAB'; url: string }
   | { type: 'NISTA_GET_DOWNLOAD_LOG' }
+  | { type: 'NISTA_GET_DOWNLOAD_COUNT' }
   | { type: 'NISTA_CLEAR_DOWNLOAD_LOG' }
+  | {
+      type: 'NISTA_PROFILES_AUTO_CAPTURE';
+      username?: string;
+      fullName?: string;
+      avatarUrl?: string;
+      source?: 'api' | 'dom';
+      expectedUserId?: string;
+    }
+  | { type: 'NISTA_PROFILES_ADD_ACCOUNT' }
+  | { type: 'NISTA_PROFILES_LOGOUT' }
   | { type: 'NISTA_TEMP_ALLOW_STORY_SEEN'; durationMs: number }
   | { type: 'NISTA_PUBLISH_STORY_PHOTO'; dataUrl: string; caption?: string };
 
