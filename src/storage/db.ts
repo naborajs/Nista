@@ -1,5 +1,6 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import type {
+  AutoSavedStoryRecord,
   ContactNote,
   DownloadLogEntry,
   MediaMeta,
@@ -75,13 +76,18 @@ interface NistaDbSchema extends DBSchema {
     value: PinnedItem;
     indexes: { 'by-pinnedAt': number };
   };
+  auto_saved_stories: {
+    key: string;
+    value: AutoSavedStoryRecord;
+    indexes: { 'by-username': string; 'by-savedAt': number };
+  };
 }
 
 let dbPromise: Promise<IDBPDatabase<NistaDbSchema>> | null = null;
 
 export function getDb(): Promise<IDBPDatabase<NistaDbSchema>> {
   if (!dbPromise) {
-    dbPromise = openDB<NistaDbSchema>('nista_vault', 3, {
+    dbPromise = openDB<NistaDbSchema>('nista_vault', 4, {
       upgrade(db, oldVersion) {
         if (oldVersion < 1) {
           const msgStore = db.createObjectStore('messages', { keyPath: 'messageId' });
@@ -117,6 +123,13 @@ export function getDb(): Promise<IDBPDatabase<NistaDbSchema>> {
           if (!db.objectStoreNames.contains('pinned_items')) {
             const pinnedStore = db.createObjectStore('pinned_items', { keyPath: 'key' });
             pinnedStore.createIndex('by-pinnedAt', 'pinnedAt');
+          }
+        }
+        if (oldVersion < 4) {
+          if (!db.objectStoreNames.contains('auto_saved_stories')) {
+            const autoStore = db.createObjectStore('auto_saved_stories', { keyPath: 'storyId' });
+            autoStore.createIndex('by-username', 'username');
+            autoStore.createIndex('by-savedAt', 'savedAt');
           }
         }
       },
@@ -416,6 +429,24 @@ export async function clearPinnedItems(): Promise<void> {
 export async function getPinnedCount(): Promise<number> {
   const db = await getDb();
   return db.count('pinned_items');
+}
+
+export async function isStoryAutoSaved(storyId: string): Promise<boolean> {
+  const db = await getDb();
+  return Boolean(await db.get('auto_saved_stories', storyId));
+}
+
+export async function markStoryAutoSaved(record: AutoSavedStoryRecord): Promise<void> {
+  const db = await getDb();
+  await db.put('auto_saved_stories', {
+    ...record,
+    username: record.username.toLowerCase(),
+  });
+}
+
+export async function getAutoSavedStoriesCount(): Promise<number> {
+  const db = await getDb();
+  return db.count('auto_saved_stories');
 }
 
 export async function getQuickReplies(): Promise<QuickReplyTemplate[]> {
