@@ -1,8 +1,10 @@
+import { getTrackedUsersForAccount } from '../shared/autosave';
 import {
   extractShortcodeFromPath,
   extractThreadIdFromPath,
   extractUsernameFromPath,
   formatCompactDate,
+  getActiveIgUserIdFromCookie,
 } from '../shared/format';
 import {
   getAllStoryViewers,
@@ -1128,7 +1130,10 @@ export function bindProfileZoom(settings: NistaSettings, callbacks: OverlayCallb
   }
 
   const normalized = username.toLowerCase();
-  const isAutoSaved = settings.downloads.autoSaveStoryUsers.includes(normalized);
+  const isAutoSaved = getTrackedUsersForAccount(
+    settings.downloads,
+    getActiveIgUserIdFromCookie(),
+  ).includes(normalized);
 
   // Keep auto-save pill state synced even if already mounted
   if (existingStrip && existingStrip.getAttribute('data-username') === username) {
