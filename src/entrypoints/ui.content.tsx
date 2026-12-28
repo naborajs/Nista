@@ -32,8 +32,14 @@ import {
 } from '../features/media-actions';
 import { ReelLoopGuard } from '../features/reel-loop-guard';
 import { attachReelsControls } from '../features/reels-controls';
+import { tryWriteAutoSaveToRememberedFolder } from '../features/folder-writer';
+import {
+  getTrackedUsersForAccount,
+  setTrackedUsersForAccount,
+} from '../shared/autosave';
 import {
   checkAutoSaveStoriesForUsers,
+  listActiveStoriesWithDiagnostics,
   maybeAutoSavePassiveStory,
 } from '../features/profile-downloader';
 import { emitIsoToMain, onMainToIso } from '../shared/bridge';
@@ -43,6 +49,7 @@ import { isExtAlive, safeSendBg } from '../shared/runtime';
 import type {
   BgMessage,
   GhostStats,
+  StoryGqlTemplate,
   NistaSettings,
   ProfileSummary,
 } from '../shared/types';
@@ -117,7 +124,7 @@ const NistaApp: React.FC = () => {
   const [storyStudioOpen, setStoryStudioOpen] = useState(false);
   const [profileDlUser, setProfileDlUser] = useState<string | null>(null);
   const [scheduleDm, setScheduleDm] = useState<{ threadId: string; recipientName?: string } | null>(null);
-  const [autoBlurReason, setAutoBlurReason] = useState<'screenshot' | 'lock' | null>(null);
+  const [autoBlurReason, setAutoBlurReason] = useState<'screenshare' | 'screenshot' | 'lock' | null>(null);
   const [diagOpen, setDiagOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [lightbox, setLightbox] = useState<LightboxPayload | null>(null);
@@ -220,14 +227,17 @@ const NistaApp: React.FC = () => {
     reason?: string,
   ) => {
     try {
-      const cat = category || settingsRef.current.downloads.defaultCategory;
+      const cat = category || undefined;
       const effectiveMode =
-        mode === 'single' &&
-        ctx.isStory &&
-        ctx.hasMusicOrAudio &&
-        settingsRef.current.downloads.preferPhotoForMusicStories
-          ? 'photo'
-          : mode;
+        mode === 'single' && ctx.currentVideoUrl
+          ? 'video'
+          : mode === 'single' &&
+              ctx.isStory &&
+              ctx.hasMusicOrAudio &&
+              settingsRef.current.downloads.preferPhotoForMusicStories &&
+              !ctx.currentVideoUrl
+            ? 'photo'
+            : mode;
       const res = await downloadContextMedia(
         ctx,
         effectiveMode,
@@ -238,10 +248,11 @@ const NistaApp: React.FC = () => {
       );
       if (res.ok) {
         await refreshCounts();
+        const dest = res.folder ? `Nista/${res.folder}` : 'Nista';
         showToast(
           effectiveMode === 'all'
-            ? `Saved ${res.count ?? ctx.allSlides.length} items to Nista/${cat}`
-            : `Saved ${effectiveMode} to Nista/${cat}`,
+            ? `Saved ${res.count ?? ctx.allSlides.length} items to ${dest}`
+            : `Saved ${effectiveMode} to ${dest}`,
         );
       } else {
         showToast(res.error || 'Download failed', true);
@@ -274,7 +285,11 @@ const NistaApp: React.FC = () => {
       if (res?.ok && res.settings) {
         setSettings(res.settings);
         settingsRef.current = res.settings;
-        emitIsoToMain({ kind: 'settings_sync', settings: res.settings.ghost });
+        emitIsoToMain({
+          kind: 'settings_sync',
+          settings: res.settings.ghost,
+          loopStories: res.settings.ux.loopStories,
+        });
         applyPageStyles(res.settings.focus, res.settings.ux);
       }
       emitIsoToMain({ kind: 'request_health' });
@@ -295,7 +310,12 @@ const NistaApp: React.FC = () => {
         if (next) {
           setSettings(next);
           settingsRef.current = next;
-          emitIsoToMain({ kind: 'settings_sync', settings: next.ghost });
+          if (!next.focus.panicBlur) setAutoBlurReason(null);
+          emitIsoToMain({
+            kind: 'settings_sync',
+            settings: next.ghost,
+            loopStories: next.ux.loopStories,
+          });
           applyPageStyles(next.focus, next.ux);
           loopGuardRef.current?.updateSettings(next.loopGuard);
         }
@@ -306,12 +326,83 @@ const NistaApp: React.FC = () => {
     };
     chrome.storage.onChanged.addListener(onStorage);
 
-    const onRuntimeMessage = (msg: { type?: string; reason?: 'screenshot' | 'lock' }) => {
+    const onRuntimeMessage = (
+      msg: {
+        type?: string;
+        reason?: 'screenshare' | 'screenshot' | 'lock';
+        userId?: string;
+        username?: string;
+        preferPhotoForMusicStories?: boolean;
+        gqlTemplate?: StoryGqlTemplate;
+        item?: {
+          url: string;
+          filename: string;
+          category: string;
+          kind: 'image' | 'video' | 'audio';
+          reason?: string;
+          username?: string;
+        };
+      },
+      _sender: chrome.runtime.MessageSender,
+      sendResponse: (res?: unknown) => void,
+    ) => {
       if (msg?.type === 'NISTA_OPEN_SETTINGS_MODAL') {
         setSettingsOpen(true);
       } else if (msg?.type === 'NISTA_AUTO_BLUR_ACTIVATED') {
-        setAutoBlurReason(msg.reason || 'lock');
-        showToast('Blur Mode auto-enabled for privacy.');
+        const reason = msg.reason || 'lock';
+        setAutoBlurReason(reason);
+        showToast(
+          reason === 'screenshare'
+            ? 'Screen share detected — Blur Mode ON.'
+            : 'Blur Mode auto-enabled for privacy.',
+        );
+      } else if (msg?.type === 'NISTA_AUTOSAVE_UPDATED') {
+        window.dispatchEvent(new CustomEvent('nista:counts-changed'));
+        window.dispatchEvent(new CustomEvent('nista:autosave-updated'));
+      } else if (msg?.type === 'NISTA_PAGE_FETCH_STORIES' && msg.userId && msg.username) {
+        void listActiveStoriesWithDiagnostics(
+          msg.userId,
+          msg.username,
+          Boolean(msg.preferPhotoForMusicStories),
+          undefined,
+          msg.gqlTemplate,
+        )
+          .then(({ stories, error }) => {
+            if (stories.length > 0) {
+              sendResponse({
+                ok: true,
+                stories: stories.map((s) => ({
+                  storyId: s.storyId,
+                  url: s.url,
+                  filename: s.filename,
+                  kind: s.kind,
+                  takenAt: s.takenAt,
+                })),
+              });
+            } else if (error) {
+              sendResponse({ ok: false, error });
+            } else {
+              sendResponse({ ok: true, stories: [] });
+            }
+          })
+          .catch((err) => {
+            sendResponse({
+              ok: false,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          });
+        return true;
+      } else if (msg?.type === 'NISTA_WRITE_AUTOSAVE_TO_FOLDER' && msg.item) {
+        void tryWriteAutoSaveToRememberedFolder(msg.item)
+          .then((res) => sendResponse(res))
+          .catch((err) =>
+            sendResponse({
+              ok: false,
+              reason: 'error',
+              error: err instanceof Error ? err.message : String(err),
+            }),
+          );
+        return true;
       }
     };
     chrome.runtime.onMessage.addListener(onRuntimeMessage);
@@ -333,12 +424,14 @@ const NistaApp: React.FC = () => {
       if (!detail?.username) return;
       const norm = detail.username.toLowerCase();
       const enabled = Boolean(detail.enabled);
-      const cur = settingsRef.current.downloads.autoSaveStoryUsers;
+      const ownerId = getActiveIgUserIdFromCookie();
+      const cur = getTrackedUsersForAccount(settingsRef.current.downloads, ownerId);
       const next = enabled
         ? Array.from(new Set([...cur, norm]))
         : cur.filter((u) => u !== norm);
+      const scoped = setTrackedUsersForAccount(settingsRef.current.downloads, ownerId, next);
       const dlPatch = {
-        autoSaveStoryUsers: next,
+        ...scoped,
         ...(enabled ? { autoSaveStories: true } : {}),
       };
       void updateSettings({ downloads: dlPatch });
@@ -347,6 +440,10 @@ const NistaApp: React.FC = () => {
           ...settingsRef.current.downloads,
           ...dlPatch,
           autoSaveStoryUsers: [norm],
+          autoSaveStoryUsersByAccount: {
+            ...(dlPatch.autoSaveStoryUsersByAccount || {}),
+            ...(ownerId ? { [ownerId]: [norm] } : {}),
+          },
         };
         void checkAutoSaveStoriesForUsers(nextSettings, {
           force: true,
@@ -495,6 +592,20 @@ const NistaApp: React.FC = () => {
           }
           break;
         }
+        case 'screen_share_started': {
+          if (settingsRef.current.focus.autoBlurOnScreenShare !== false) {
+            if (!settingsRef.current.focus.panicBlur) {
+              void updateSettings({ focus: { panicBlur: true } });
+            }
+            setAutoBlurReason('screenshare');
+            showToast('Screen share detected — Blur Mode ON.');
+          }
+          break;
+        }
+        case 'story_gql_template': {
+          void sendBg({ type: 'NISTA_SAVE_STORY_GQL_TEMPLATE', template: payload.template });
+          break;
+        }
         case 'active_profile_hint': {
           const nextHint = {
             username: payload.username,
@@ -588,21 +699,31 @@ const NistaApp: React.FC = () => {
       },
     };
 
-    // Immediate check on toggle + continuous periodic polling every 30m (stops cleanly on reload)
-    const runAutoStoryCheck = () => {
+    // Sync real x-ig-www-claim to background worker so chrome.alarms fetches authenticate identically,
+    // and force-check ALL tracked auto-save accounts immediately whenever Instagram opens!
+    const syncClaimToBg = () => {
+      try {
+        const claim = sessionStorage.getItem('www-claim-v2');
+        if (claim) void sendBg({ type: 'NISTA_SYNC_WWW_CLAIM', claim });
+      } catch {
+        // ignore
+      }
+    };
+    const runAutoStoryCheck = (force = false) => {
       if (!isExtAlive()) return;
-      void checkAutoSaveStoriesForUsers(settingsRef.current.downloads, {
-        onUpdateLastChecked: (nextMap) => {
-          void updateSettings({ downloads: { autoSaveLastChecked: nextMap } });
-        },
+      syncClaimToBg();
+      void sendBg<{ ok: boolean; saved?: number; failed?: number }>({
+        type: 'NISTA_AUTOSAVE_CHECK_NOW',
+        force,
       }).then((res) => {
-        if (res.saved > 0) {
+        if (res?.saved && res.saved > 0) {
           showToast(`Auto-saved ${res.saved} new stor${res.saved === 1 ? 'y' : 'ies'}.`);
         }
+        window.dispatchEvent(new CustomEvent('nista:autosave-updated'));
       });
     };
-    const autoStoryTimer = window.setTimeout(runAutoStoryCheck, 5500);
-    const autoStoryInterval = window.setInterval(runAutoStoryCheck, 30 * 60 * 1000);
+    const autoStoryTimer = window.setTimeout(() => runAutoStoryCheck(true), 2500);
+    const autoStoryInterval = window.setInterval(() => runAutoStoryCheck(false), 10 * 60 * 1000);
 
     const stopHoverCtrl = attachHoverControls(() => settingsRef.current, callbacks);
 
@@ -660,7 +781,17 @@ const NistaApp: React.FC = () => {
         showToast('Screenshot detected — Blur Mode ON.');
       }
     };
+    const onBeforePrint = () => {
+      if (settingsRef.current.focus.autoBlurOnScreenshot !== false) {
+        if (!settingsRef.current.focus.panicBlur) {
+          void updateSettings({ focus: { panicBlur: true } });
+        }
+        setAutoBlurReason('screenshot');
+        showToast('Capture / Print detected — Blur Mode ON.');
+      }
+    };
     window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('beforeprint', onBeforePrint);
 
     return () => {
       disposed = true;
@@ -683,6 +814,7 @@ const NistaApp: React.FC = () => {
       window.clearInterval(autoStoryInterval);
       window.clearInterval(domInterval);
       window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('beforeprint', onBeforePrint);
     };
   }, []);
 
@@ -768,12 +900,14 @@ const NistaApp: React.FC = () => {
           downloadSettings={settings.downloads}
           onToggleAutoSaveUser={(user, enabled) => {
             const norm = user.toLowerCase();
-            const cur = settingsRef.current.downloads.autoSaveStoryUsers;
+            const ownerId = getActiveIgUserIdFromCookie();
+            const cur = getTrackedUsersForAccount(settingsRef.current.downloads, ownerId);
             const next = enabled
               ? Array.from(new Set([...cur, norm]))
               : cur.filter((u) => u !== norm);
+            const scoped = setTrackedUsersForAccount(settingsRef.current.downloads, ownerId, next);
             const dlPatch = {
-              autoSaveStoryUsers: next,
+              ...scoped,
               ...(enabled ? { autoSaveStories: true } : {}),
             };
             void updateSettings({ downloads: dlPatch });
@@ -782,6 +916,10 @@ const NistaApp: React.FC = () => {
                 ...settingsRef.current.downloads,
                 ...dlPatch,
                 autoSaveStoryUsers: [norm],
+                autoSaveStoryUsersByAccount: {
+                  ...(dlPatch.autoSaveStoryUsersByAccount || {}),
+                  ...(ownerId ? { [ownerId]: [norm] } : {}),
+                },
               };
               void checkAutoSaveStoriesForUsers(nextSettings, {
                 force: true,
@@ -823,6 +961,8 @@ const NistaApp: React.FC = () => {
           trackLikeChanges={settings.vault.trackLikeChanges}
           activeAccountId={profiles.find((p) => p.isActive)?.meta.id || getActiveIgUserIdFromCookie()}
           activeUsername={profiles.find((p) => p.isActive)?.meta.username || activeHint.username}
+          settings={settings}
+          onUpdateSettings={(patch) => void updateSettings(patch)}
           onClose={() => setVaultOpen(null)}
           onToast={showToast}
         />
@@ -904,81 +1044,6 @@ const NistaApp: React.FC = () => {
               Back to Work
             </button>
           </div>
-        </div>
-      )}
-
-      {settings.focus.panicBlur && (
-        <div
-          style={{
-            position: 'fixed',
-            top: 14,
-            right: 18,
-            zIndex: 2147483645,
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 6,
-            padding: '5px 6px 5px 12px',
-            borderRadius: 999,
-            background: 'rgba(18, 18, 22, 0.88)',
-            color: '#fafafa',
-            border: '1px solid rgba(255, 255, 255, 0.16)',
-            backdropFilter: 'blur(12px)',
-            boxShadow: '0 8px 24px rgba(0, 0, 0, 0.35)',
-            fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
-            fontSize: 12,
-            fontWeight: 600,
-          }}
-        >
-          <span style={{ whiteSpace: 'nowrap' }}>
-            {autoBlurReason === 'screenshot'
-              ? 'Screenshot blur ON'
-              : autoBlurReason === 'lock'
-                ? 'Lock blur ON'
-                : 'Blur ON'}
-          </span>
-          <button
-            type="button"
-            onClick={() => {
-              void updateSettings({ focus: { panicBlur: false } });
-              setAutoBlurReason(null);
-              showToast('Blur Mode OFF');
-            }}
-            style={{
-              height: 24,
-              padding: '0 10px',
-              borderRadius: 999,
-              border: 'none',
-              background: '#ff4f64',
-              color: '#ffffff',
-              fontSize: 11.5,
-              fontWeight: 600,
-              cursor: 'pointer',
-              whiteSpace: 'nowrap',
-            }}
-          >
-            Turn off blur mode
-          </button>
-          <button
-            type="button"
-            onClick={() => setSettingsOpen(true)}
-            title="Blur settings"
-            aria-label="Blur settings"
-            style={{
-              width: 24,
-              height: 24,
-              borderRadius: '50%',
-              border: 'none',
-              background: 'rgba(255, 255, 255, 0.14)',
-              color: '#ffffff',
-              fontSize: 12,
-              cursor: 'pointer',
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-            }}
-          >
-            ⚙
-          </button>
         </div>
       )}
 
