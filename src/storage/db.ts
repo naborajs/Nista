@@ -1,0 +1,396 @@
+import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
+import type {
+  ContactNote,
+  DownloadLogEntry,
+  MediaMeta,
+  QuickReplyTemplate,
+  StoryHistoryEntry,
+  StoryViewerRecord,
+  VaultMessage,
+} from '../shared/types';
+
+interface MediaBlobRecord {
+  key: string;
+  mime: string;
+  size: number;
+  blob: Blob;
+  savedAt: number;
+}
+
+interface CryptoKeyRecord {
+  id: string;
+  key: CryptoKey;
+}
+
+interface NistaDbSchema extends DBSchema {
+  messages: {
+    key: string;
+    value: VaultMessage;
+    indexes: {
+      'by-thread': string;
+      'by-deleted': number;
+      'by-timestamp': number;
+    };
+  };
+  media_blobs: {
+    key: string;
+    value: MediaBlobRecord;
+    indexes: { 'by-savedAt': number };
+  };
+  story_history: {
+    key: string;
+    value: StoryHistoryEntry;
+    indexes: { 'by-viewedAt': number };
+  };
+  story_viewers: {
+    key: string;
+    value: StoryViewerRecord;
+    indexes: { 'by-storyId': string; 'by-firstDetectedAt': number };
+  };
+  media_meta: {
+    key: string;
+    value: MediaMeta;
+    indexes: { 'by-updatedAt': number; 'by-username': string };
+  };
+  download_log: {
+    key: string;
+    value: DownloadLogEntry;
+    indexes: { 'by-at': number };
+  };
+  quick_replies: {
+    key: string;
+    value: QuickReplyTemplate;
+  };
+  contact_notes: {
+    key: string;
+    value: ContactNote;
+  };
+  crypto_keys: {
+    key: string;
+    value: CryptoKeyRecord;
+  };
+}
+
+let dbPromise: Promise<IDBPDatabase<NistaDbSchema>> | null = null;
+
+export function getDb(): Promise<IDBPDatabase<NistaDbSchema>> {
+  if (!dbPromise) {
+    dbPromise = openDB<NistaDbSchema>('nista_vault', 2, {
+      upgrade(db, oldVersion) {
+        if (oldVersion < 1) {
+          const msgStore = db.createObjectStore('messages', { keyPath: 'messageId' });
+          msgStore.createIndex('by-thread', 'threadId');
+          msgStore.createIndex('by-deleted', 'deletedAt');
+          msgStore.createIndex('by-timestamp', 'timestamp');
+
+          const blobStore = db.createObjectStore('media_blobs', { keyPath: 'key' });
+          blobStore.createIndex('by-savedAt', 'savedAt');
+
+          const storyStore = db.createObjectStore('story_history', { keyPath: 'id' });
+          storyStore.createIndex('by-viewedAt', 'viewedAt');
+
+          const metaStore = db.createObjectStore('media_meta', { keyPath: 'key' });
+          metaStore.createIndex('by-updatedAt', 'updatedAt');
+          metaStore.createIndex('by-username', 'username');
+
+          const dlStore = db.createObjectStore('download_log', { keyPath: 'id' });
+          dlStore.createIndex('by-at', 'at');
+
+          db.createObjectStore('quick_replies', { keyPath: 'id' });
+          db.createObjectStore('contact_notes', { keyPath: 'username' });
+          db.createObjectStore('crypto_keys', { keyPath: 'id' });
+        }
+        if (oldVersion < 2) {
+          const viewerStore = db.createObjectStore('story_viewers', { keyPath: 'key' });
+          viewerStore.createIndex('by-storyId', 'storyId');
+          viewerStore.createIndex('by-firstDetectedAt', 'firstDetectedAt');
+        }
+      },
+    });
+  }
+  return dbPromise;
+}
+
+export async function upsertVaultMessages(messages: VaultMessage[]): Promise<void> {
+  if (!messages.length) return;
+  const db = await getDb();
+  const tx = db.transaction('messages', 'readwrite');
+  for (const msg of messages) {
+    const existing = await tx.store.get(msg.messageId);
+    if (existing) {
+      await tx.store.put({
+        ...existing,
+        ...msg,
+        text: msg.text || existing.text,
+        mediaUrl: msg.mediaUrl || existing.mediaUrl,
+        mediaBlobKey: existing.mediaBlobKey || msg.mediaBlobKey,
+        deletedAt: existing.deletedAt ?? msg.deletedAt,
+      });
+    } else {
+      await tx.store.put(msg);
+    }
+  }
+  await tx.done;
+}
+
+export async function markMessagesDeleted(
+  threadId: string,
+  messageIds: string[],
+  deletedAt = Date.now(),
+): Promise<VaultMessage[]> {
+  if (!messageIds.length) return [];
+  const db = await getDb();
+  const tx = db.transaction('messages', 'readwrite');
+  const updated: VaultMessage[] = [];
+  for (const id of messageIds) {
+    const existing = await tx.store.get(id);
+    if (existing) {
+      const next: VaultMessage = {
+        ...existing,
+        threadId: existing.threadId || threadId,
+        deletedAt: existing.deletedAt ?? deletedAt,
+      };
+      await tx.store.put(next);
+      updated.push(next);
+    }
+  }
+  await tx.done;
+  return updated;
+}
+
+export async function getDeletedMessages(limit = 200): Promise<VaultMessage[]> {
+  const db = await getDb();
+  const all = await db.getAll('messages');
+  return all
+    .filter((m) => typeof m.deletedAt === 'number' && m.deletedAt > 0)
+    .sort((a, b) => (b.deletedAt ?? 0) - (a.deletedAt ?? 0))
+    .slice(0, limit);
+}
+
+export async function getThreadMessages(threadId: string): Promise<VaultMessage[]> {
+  const db = await getDb();
+  const rows = await db.getAllFromIndex('messages', 'by-thread', threadId);
+  return rows.sort((a, b) => a.timestamp - b.timestamp);
+}
+
+export async function getVaultCounts(): Promise<{ total: number; deleted: number }> {
+  const db = await getDb();
+  const all = await db.getAll('messages');
+  let deleted = 0;
+  for (const m of all) {
+    if (m.deletedAt) deleted += 1;
+  }
+  return { total: all.length, deleted };
+}
+
+export async function clearVaultMessages(): Promise<void> {
+  const db = await getDb();
+  await db.clear('messages');
+  await db.clear('media_blobs');
+}
+
+export async function saveMediaBlobWithCap(
+  key: string,
+  blob: Blob,
+  maxMb = 250,
+): Promise<void> {
+  const db = await getDb();
+  const maxBytes = Math.max(10, maxMb) * 1024 * 1024;
+  if (blob.size > maxBytes * 0.25) return;
+
+  await db.put('media_blobs', {
+    key,
+    mime: blob.type || 'application/octet-stream',
+    size: blob.size,
+    blob,
+    savedAt: Date.now(),
+  });
+
+  const all = await db.getAllFromIndex('media_blobs', 'by-savedAt');
+  let totalSize = all.reduce((sum, item) => sum + item.size, 0);
+  if (totalSize <= maxBytes) return;
+
+  const tx = db.transaction('media_blobs', 'readwrite');
+  for (const item of all) {
+    if (totalSize <= maxBytes) break;
+    await tx.store.delete(item.key);
+    totalSize -= item.size;
+  }
+  await tx.done;
+}
+
+export async function addStoryHistory(entry: StoryHistoryEntry): Promise<void> {
+  const db = await getDb();
+  await db.put('story_history', entry);
+  const all = await db.getAllFromIndex('story_history', 'by-viewedAt');
+  if (all.length > 500) {
+    const tx = db.transaction('story_history', 'readwrite');
+    for (const old of all.slice(0, all.length - 500)) {
+      await tx.store.delete(old.id);
+    }
+    await tx.done;
+  }
+}
+
+export async function getStoryHistory(limit = 150): Promise<StoryHistoryEntry[]> {
+  const db = await getDb();
+  const all = await db.getAllFromIndex('story_history', 'by-viewedAt');
+  return all.reverse().slice(0, limit);
+}
+
+export async function clearStoryHistory(): Promise<void> {
+  const db = await getDb();
+  await db.clear('story_history');
+}
+
+export async function upsertStoryViewers(
+  storyId: string,
+  viewers: Omit<StoryViewerRecord, 'key' | 'firstDetectedAt' | 'lastDetectedAt'>[],
+): Promise<number> {
+  if (!viewers.length) return 0;
+  const db = await getDb();
+  const tx = db.transaction('story_viewers', 'readwrite');
+  const now = Date.now();
+  let newlyAdded = 0;
+
+  for (const v of viewers) {
+    const key = `${storyId}_${v.viewerId}`;
+    const existing = await tx.store.get(key);
+    if (existing) {
+      await tx.store.put({
+        ...existing,
+        username: v.username || existing.username,
+        fullName: v.fullName || existing.fullName,
+        avatarUrl: v.avatarUrl || existing.avatarUrl,
+        liked: v.liked || existing.liked,
+        lastDetectedAt: now,
+        viewOrder: v.viewOrder ?? existing.viewOrder,
+      });
+    } else {
+      newlyAdded += 1;
+      await tx.store.put({
+        key,
+        storyId,
+        viewerId: v.viewerId,
+        username: v.username,
+        fullName: v.fullName,
+        avatarUrl: v.avatarUrl,
+        liked: v.liked,
+        firstDetectedAt: now,
+        lastDetectedAt: now,
+        viewOrder: v.viewOrder,
+      });
+    }
+  }
+  await tx.done;
+  return newlyAdded;
+}
+
+export async function getAllStoryViewers(limit = 300): Promise<StoryViewerRecord[]> {
+  const db = await getDb();
+  const all = await db.getAllFromIndex('story_viewers', 'by-firstDetectedAt');
+  return all.reverse().slice(0, limit);
+}
+
+export async function clearStoryViewers(): Promise<void> {
+  const db = await getDb();
+  await db.clear('story_viewers');
+}
+
+export async function upsertMediaMetaBatch(items: MediaMeta[]): Promise<void> {
+  if (!items.length) return;
+  const db = await getDb();
+  const tx = db.transaction('media_meta', 'readwrite');
+  for (const item of items) {
+    const prev = await tx.store.get(item.key);
+    await tx.store.put({
+      ...prev,
+      ...item,
+      carouselItems:
+        item.carouselItems.length > 0 ? item.carouselItems : prev?.carouselItems ?? [],
+      hdProfilePicUrl: item.hdProfilePicUrl || prev?.hdProfilePicUrl,
+      imageUrl: item.imageUrl || prev?.imageUrl,
+      videoUrl: item.videoUrl || prev?.videoUrl,
+      audioUrl: item.audioUrl || prev?.audioUrl,
+      takenAt: item.takenAt || prev?.takenAt,
+      caption: item.caption || prev?.caption,
+      username: item.username || prev?.username,
+    });
+  }
+  await tx.done;
+}
+
+export async function getMediaMeta(key: string): Promise<MediaMeta | undefined> {
+  const db = await getDb();
+  return db.get('media_meta', key);
+}
+
+export async function getProfilePicByUsername(username: string): Promise<string | undefined> {
+  const db = await getDb();
+  const rows = await db.getAllFromIndex('media_meta', 'by-username', username.toLowerCase());
+  const hit = rows
+    .filter((r) => Boolean(r.hdProfilePicUrl))
+    .sort((a, b) => b.updatedAt - a.updatedAt)[0];
+  return hit?.hdProfilePicUrl;
+}
+
+export async function logDownload(entry: DownloadLogEntry): Promise<void> {
+  const db = await getDb();
+  await db.put('download_log', entry);
+}
+
+export async function getDownloadLog(limit = 200): Promise<DownloadLogEntry[]> {
+  const db = await getDb();
+  const all = await db.getAllFromIndex('download_log', 'by-at');
+  return all.reverse().slice(0, limit);
+}
+
+export async function clearDownloadLog(): Promise<void> {
+  const db = await getDb();
+  await db.clear('download_log');
+}
+
+export async function getQuickReplies(): Promise<QuickReplyTemplate[]> {
+  const db = await getDb();
+  const rows = await db.getAll('quick_replies');
+  return rows.sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+export async function saveQuickReply(tpl: QuickReplyTemplate): Promise<void> {
+  const db = await getDb();
+  await db.put('quick_replies', tpl);
+}
+
+export async function deleteQuickReply(id: string): Promise<void> {
+  const db = await getDb();
+  await db.delete('quick_replies', id);
+}
+
+export async function getContactNotes(): Promise<ContactNote[]> {
+  const db = await getDb();
+  const rows = await db.getAll('contact_notes');
+  return rows.sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+export async function saveContactNote(note: ContactNote): Promise<void> {
+  const db = await getDb();
+  await db.put('contact_notes', { ...note, username: note.username.toLowerCase() });
+}
+
+export async function deleteContactNote(username: string): Promise<void> {
+  const db = await getDb();
+  await db.delete('contact_notes', username.toLowerCase());
+}
+
+export async function exportAllVaultData(): Promise<Record<string, unknown>> {
+  const db = await getDb();
+  return {
+    exportedAt: new Date().toISOString(),
+    messages: await db.getAll('messages'),
+    storyHistory: await db.getAll('story_history'),
+    storyViewers: await db.getAll('story_viewers'),
+    downloadLog: await db.getAll('download_log'),
+    quickReplies: await db.getAll('quick_replies'),
+    contactNotes: await db.getAll('contact_notes'),
+  };
+}
