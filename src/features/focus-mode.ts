@@ -299,6 +299,22 @@ export function buildPageStylesCss(
     .nista-profile-dl-btn:active {
       transform: scale(0.92);
     }
+
+    /* Inline viewer timestamps placed in the blank right area of IG's native Viewers modal */
+    .nista-viewer-time {
+      margin-left: auto;
+      padding-left: 10px;
+      font-size: 11px;
+      line-height: 1.2;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      color: #8e8e93;
+      white-space: nowrap;
+      flex-shrink: 0;
+      align-self: center;
+    }
+    .nista-viewer-time.unliked {
+      color: #fda4af;
+    }
     .nista-inline-btn[data-pinned="1"] {
       opacity: 1;
     }
