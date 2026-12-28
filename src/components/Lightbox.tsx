@@ -31,7 +31,7 @@ interface Props {
 export const Lightbox: React.FC<Props> = ({ payload, onClose, onDownload, onOpenTab }) => {
   const [zoom, setZoom] = useState(1);
   const [viewMode, setViewMode] = useState<'image' | 'video'>(
-    payload.videoUrl && !payload.isMusicPhoto ? 'video' : payload.imageUrl ? 'image' : 'video',
+    payload.videoUrl ? 'video' : 'image',
   );
 
   const rawExternal = viewMode === 'video' ? payload.videoUrl || payload.imageUrl : payload.imageUrl || payload.videoUrl;
