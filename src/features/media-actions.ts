@@ -1,6 +1,8 @@
 import {
+  buildStructuredPath,
   extractShortcodeFromPath,
   formatShortDate,
+  formatTimestampForFile,
   getActiveIgUserIdFromCookie,
   guessExtension,
   pickBestSrcset,
@@ -16,6 +18,7 @@ import {
 import { emitIsoToMain, onMainToIso } from '../shared/bridge';
 import { safeSendBg } from '../shared/runtime';
 import type { BatchDownloadItem, BgMessage, MediaMeta, PinnedItem } from '../shared/types';
+import { acquireBulkDownloadDirectory, saveBatchToDirectoryHandle } from './folder-writer';
 import { resolveProfileInfo } from './profile-downloader';
 
 function queryMainWorldActiveMedia(
@@ -901,34 +904,71 @@ export async function resolveMediaContextFromElement(
 export async function downloadContextMedia(
   ctx: ActiveMediaContext,
   mode: 'single' | 'photo' | 'video' | 'audio' | 'all',
-  category: string,
-  asZip: boolean,
+  category?: string,
+  asZip = true,
   reason?: string,
   preferPhotoForMusicStories = true,
-): Promise<{ ok: boolean; error?: string; count?: number }> {
+): Promise<{ ok: boolean; error?: string; count?: number; folder?: string }> {
   const dateTag = ctx.takenAt ? formatShortDate(ctx.takenAt) : formatShortDate(Date.now());
-  const prefix = `${sanitizeFilename(ctx.username)}_${dateTag}_${ctx.key}`;
+  const tsTag = ctx.takenAt ? formatTimestampForFile(ctx.takenAt) : formatTimestampForFile(Date.now());
+  const cleanUser = sanitizeFilename(ctx.username);
+  const isReelItem = Boolean(ctx.postUrl && /\/reels?\//i.test(ctx.postUrl));
+  const kindTag = ctx.isStory ? 'story' : isReelItem ? 'reel' : 'post';
+  const prefix = `${cleanUser}_${tsTag}_${kindTag}_${ctx.key}`;
+
+  // Canonical structured folder unless user picked an explicit custom category
+  const autoCategory =
+    mode === 'audio'
+      ? buildStructuredPath('Audio', ctx.username)
+      : ctx.isStory
+        ? buildStructuredPath('Stories', ctx.username)
+        : isReelItem
+          ? buildStructuredPath('Reels', ctx.username)
+          : mode === 'all' && ctx.allSlides.length > 1
+            ? buildStructuredPath('Posts', ctx.username, `Carousels/${dateTag}_${ctx.key}`)
+            : ctx.currentVideoUrl && mode !== 'photo'
+              ? buildStructuredPath('Videos', ctx.username)
+              : buildStructuredPath('Posts', ctx.username, 'Single');
+  const resolvedCategory = category || autoCategory;
 
   const notifyDownloaded = (res: { ok: boolean; error?: string; count?: number }) => {
     if (res.ok) {
       window.dispatchEvent(new CustomEvent('nista:counts-changed'));
     }
-    return res;
+    return { ...res, folder: resolvedCategory };
   };
 
   if (mode === 'all') {
     if (!ctx.allSlides.length) {
       return { ok: false, error: 'No carousel slides found yet. Scroll once or try again.' };
     }
+    const structuredSlides = ctx.allSlides.map((s, idx) => ({
+      ...s,
+      filename: `${cleanUser}_${dateTag}_${ctx.key}_${String(idx + 1).padStart(2, '0')}.${guessExtension(s.url, s.kind)}`,
+    }));
+    if (!asZip && structuredSlides.length > 1) {
+      const dir = await acquireBulkDownloadDirectory();
+      if (dir.status === 'cancelled') {
+        return { ok: false, error: 'Download cancelled.' };
+      }
+      if (dir.status === 'granted') {
+        const res = await saveBatchToDirectoryHandle(dir.handle, structuredSlides, {
+          rootFolder: resolvedCategory,
+          reason,
+          username: ctx.username,
+        });
+        return notifyDownloaded({ ok: res.ok, count: res.count, error: res.error });
+      }
+    }
     return notifyDownloaded(
       await sendBg({
         type: 'NISTA_DOWNLOAD_BATCH',
-        items: ctx.allSlides,
-        category,
+        items: structuredSlides,
+        category: resolvedCategory,
         reason,
         username: ctx.username,
         asZip,
-        zipName: `${prefix}_all.zip`,
+        zipName: `${cleanUser}_${dateTag}_${ctx.key}_carousel.zip`,
       }),
     );
   }
@@ -941,7 +981,7 @@ export async function downloadContextMedia(
         payload: {
           url: ctx.audioUrl,
           filename: `${prefix}_audio.${guessExtension(ctx.audioUrl, 'audio')}`,
-          category,
+          category: resolvedCategory,
           reason,
           mediaType: 'audio',
           username: ctx.username,
@@ -957,8 +997,8 @@ export async function downloadContextMedia(
           type: 'NISTA_DOWNLOAD_SINGLE',
           payload: {
             url: ctx.currentImageUrl,
-            filename: `${prefix}_photo.${guessExtension(ctx.currentImageUrl, 'image')}`,
-            category,
+            filename: `${prefix}.${guessExtension(ctx.currentImageUrl, 'image')}`,
+            category: resolvedCategory,
             reason,
             mediaType: 'image',
             username: ctx.username,
@@ -974,8 +1014,8 @@ export async function downloadContextMedia(
           type: 'NISTA_DOWNLOAD_SINGLE',
           payload: {
             url: pngDataUrl,
-            filename: `${prefix}_photo.png`,
-            category,
+            filename: `${prefix}_frame.png`,
+            category: resolvedCategory,
             reason,
             mediaType: 'image',
             username: ctx.username,
@@ -1004,8 +1044,8 @@ export async function downloadContextMedia(
               type: 'NISTA_DOWNLOAD_SINGLE',
               payload: {
                 url: png,
-                filename: `${prefix}_photo.png`,
-                category,
+                filename: `${prefix}_frame.png`,
+                category: resolvedCategory,
                 reason,
                 mediaType: 'image',
                 username: ctx.username,
@@ -1035,7 +1075,7 @@ export async function downloadContextMedia(
         payload: {
           url: ctx.currentVideoUrl,
           filename: `${prefix}.mp4`,
-          category,
+          category: resolvedCategory,
           reason,
           mediaType: 'video',
           username: ctx.username,
@@ -1044,7 +1084,11 @@ export async function downloadContextMedia(
     );
   }
 
-  // 'single' default mode: download active photo or video
+  // 'single' default mode: ALWAYS save real video (.mp4) when available; only downgrade if user
+  // explicitly prefers clean photo AND no real video stream is preferred.
+  if (ctx.currentVideoUrl && !(ctx.isStory && ctx.hasMusicOrAudio && preferPhotoForMusicStories && !/\.mp4/i.test(ctx.currentVideoUrl))) {
+    return downloadContextMedia(ctx, 'video', category, false, reason, preferPhotoForMusicStories);
+  }
   if (ctx.isStory && ctx.hasMusicOrAudio && preferPhotoForMusicStories && ctx.currentImageUrl) {
     return downloadContextMedia(ctx, 'photo', category, false, reason, preferPhotoForMusicStories);
   }
