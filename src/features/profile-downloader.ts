@@ -467,15 +467,31 @@ export async function runProfileDownload(
     const stories = await fetchProfileStories(info.userId, info.username, preferPhoto, signal);
     items = stories.map(({ storyId: _s, ...rest }) => rest);
     if (!items.length) return { ok: false, count: 0, message: `No active stories found for @${info.username}.` };
+    if (downloadSettings.bundleCarouselAsZip && items.length > 1) {
+      asZip = true;
+      zipName = `${safeUser}_stories_${formatShortDate(Date.now())}.zip`;
+    }
   } else if (action === 'highlights') {
     items = await fetchProfileHighlights(info.userId, info.username, preferPhoto, onProgress, signal);
     if (!items.length) return { ok: false, count: 0, message: `No highlights found for @${info.username}.` };
+    if (downloadSettings.bundleCarouselAsZip && items.length > 1) {
+      asZip = true;
+      zipName = `${safeUser}_highlights_${formatShortDate(Date.now())}.zip`;
+    }
   } else if (action === 'photos') {
     items = await fetchProfileFeedItems(info.userId, info.username, 'photos', onProgress, signal);
     if (!items.length) return { ok: false, count: 0, message: `No photos found for @${info.username}.` };
+    if (downloadSettings.bundleCarouselAsZip && items.length > 1) {
+      asZip = true;
+      zipName = `${safeUser}_photos_${formatShortDate(Date.now())}.zip`;
+    }
   } else if (action === 'reels') {
     items = await fetchProfileFeedItems(info.userId, info.username, 'reels', onProgress, signal);
     if (!items.length) return { ok: false, count: 0, message: `No Reels found for @${info.username}.` };
+    if (downloadSettings.bundleCarouselAsZip && items.length > 1) {
+      asZip = true;
+      zipName = `${safeUser}_reels_${formatShortDate(Date.now())}.zip`;
+    }
   } else {
     asZip = true;
     zipName = `${safeUser}_archive_${formatShortDate(Date.now())}.zip`;
