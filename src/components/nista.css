@@ -54,6 +54,48 @@
   --n-danger-soft: rgba(190, 18, 60, 0.09);
 }
 
+.nista-root[data-theme='coral-light'] {
+  --n-bg: #fcfcfc;
+  --n-bg-elev: #ffffff;
+  --n-bg-hover: #e7f4f4;
+  --n-bg-active: #ffeef1;
+  --n-border: #d0e1e3;
+  --n-border-strong: #b8cfd2;
+  --n-text: #2a373a;
+  --n-muted: #425659;
+  --n-accent-bg: #ff4f64;
+  --n-accent-fg: #ffffff;
+  --n-danger: #dc2626;
+  --n-danger-soft: #ffeef1;
+  font-family: "Space Grotesk", "SpaceGrotesk", system-ui, -apple-system, sans-serif;
+}
+
+.nista-root[data-theme='coral-dark'] {
+  --n-bg: #0f1111;
+  --n-bg-elev: #1b1d1d;
+  --n-bg-hover: rgba(255, 255, 255, 0.07);
+  --n-bg-active: rgba(255, 79, 100, 0.18);
+  --n-border: #2b2d2d;
+  --n-border-strong: #3d4040;
+  --n-text: #fcfcfc;
+  --n-muted: #bababa;
+  --n-accent-bg: #ff4f64;
+  --n-accent-fg: #ffffff;
+  --n-danger: #dc2626;
+  --n-danger-soft: rgba(220, 38, 38, 0.16);
+  font-family: "Space Grotesk", "SpaceGrotesk", system-ui, -apple-system, sans-serif;
+}
+
+.nista-root[data-theme='coral-light'] .nista-btn.primary,
+.nista-root[data-theme='coral-dark'] .nista-btn.primary {
+  border-radius: 9999px;
+}
+
+.nista-root[data-theme='coral-light'] .nista-card,
+.nista-root[data-theme='coral-dark'] .nista-card {
+  border-radius: 16px;
+}
+
 button,
 input,
 select,
