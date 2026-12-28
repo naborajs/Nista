@@ -14,6 +14,7 @@ import {
   Heart,
   History,
   Home,
+  ImagePlus,
   LogOut,
   Menu,
   MessageCircle,
@@ -90,6 +91,180 @@ function triggerIgSidebarControl(label: 'Search' | 'Notifications', fallbackPath
   if (fallbackPath) {
     window.location.href = `https://www.instagram.com${fallbackPath}`;
   }
+}
+
+function findVisibleCreateSubmenuPostItem(): HTMLElement | null {
+  const candidates = Array.from(
+    document.querySelectorAll('a, button, div[role="menuitem"], div[role="button"], [role="link"], span'),
+  );
+  for (const el of candidates) {
+    if (el.closest('#nista-shadow-root-host, [data-nista-ig-sidebar="1"], main, header, footer')) continue;
+    if (!(el instanceof HTMLElement)) continue;
+    const text = (el.textContent || '').trim();
+    if (!/^(post|create post|new post)$/i.test(text)) continue;
+    // Skip huge container wrappers
+    if (el.children.length > 4) continue;
+    const rect = el.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0 && rect.width < 320 && rect.height < 80) {
+      return (el.closest('a, button, div[role="menuitem"], div[role="button"], [role="link"]') as HTMLElement | null) || el;
+    }
+  }
+  return null;
+}
+
+function findIgCreateControl(): HTMLElement | null {
+  const labelRe = /^(new post|create|create post|create new post|upload)$/i;
+  const subRe = /\b(new post|create new post)\b/i;
+
+  const isInIgNav = (el: Element): boolean =>
+    Boolean(el.closest('[data-nista-ig-sidebar="1"], nav')) &&
+    !el.closest('#nista-shadow-root-host, main article, [role="dialog"]');
+
+  // 1. 2026 IG web sidebar: "Create new" group with direct "Post" link (svg[aria-label="Post"] / text "Post")
+  const postSvgs = Array.from(document.querySelectorAll('svg[aria-label="Post"]'));
+  for (const svg of postSvgs) {
+    if (svg.closest('#nista-shadow-root-host, main, article, [role="dialog"]')) continue;
+    const clickable = svg.closest('a, button, [role="button"], [role="link"], [tabindex="0"]');
+    if (clickable instanceof HTMLElement) return clickable;
+  }
+
+  // Also check any "Post" link inside IG's sidebar / nav container (excluding "Repost" / feed links)
+  const sidebarLinks = Array.from(
+    document.querySelectorAll(
+      '[data-nista-ig-sidebar="1"] a, [data-nista-ig-sidebar="1"] [role="button"], [data-nista-ig-sidebar="1"] [role="link"], nav a, nav [role="button"], nav [role="link"]',
+    ),
+  );
+  for (const el of sidebarLinks) {
+    if (!(el instanceof HTMLElement)) continue;
+    if (el.closest('#nista-shadow-root-host, main article, [role="dialog"]')) continue;
+    const txt = (el.textContent || '').trim();
+    if (/^post$/i.test(txt)) return el;
+    const imgAlt = el.querySelector('img[alt]')?.getAttribute('alt') || '';
+    if (/^post$/i.test(imgAlt.trim())) return el;
+  }
+
+  // 2. Direct href link if Instagram exposes /create/
+  const hrefMatch = Array.from(document.querySelectorAll('a[href*="/create"]')).find(
+    (el) => !el.closest('#nista-shadow-root-host, main article, [role="dialog"]'),
+  );
+  if (hrefMatch instanceof HTMLElement) return hrefMatch;
+
+  // 3. Case-insensitive aria-label on SVGs / interactive elements (including role="link" & tabindex="0")
+  const labelled = Array.from(
+    document.querySelectorAll(
+      'svg[aria-label], a[aria-label], button[aria-label], [role="button"][aria-label], [role="link"][aria-label], [tabindex="0"][aria-label]',
+    ),
+  );
+  for (const node of labelled) {
+    if (node.closest('#nista-shadow-root-host, main article, [role="dialog"]')) continue;
+    const lbl = (node.getAttribute('aria-label') || '').trim();
+    if (!labelRe.test(lbl) && !subRe.test(lbl) && !(/^post$/i.test(lbl) && isInIgNav(node))) continue;
+    const clickable = node.closest('a, button, [role="button"], [role="link"], [tabindex="0"]');
+    if (clickable instanceof HTMLElement) return clickable;
+    if (node instanceof HTMLElement) return node;
+  }
+
+  // 4. Text scan inside nav or hidden IG sidebar (catches role="link" & nested spans)
+  const navNodes = Array.from(
+    document.querySelectorAll(
+      'nav a, nav button, nav [role="button"], nav [role="link"], [data-nista-ig-sidebar="1"] a, [data-nista-ig-sidebar="1"] button, [data-nista-ig-sidebar="1"] [role="button"], [data-nista-ig-sidebar="1"] [role="link"]',
+    ),
+  );
+  for (const node of navNodes) {
+    if (node.closest('#nista-shadow-root-host')) continue;
+    const txt = (node.textContent || '').trim();
+    if (labelRe.test(txt) && node instanceof HTMLElement) return node;
+  }
+
+  // 5. Fallback: SVG icon heuristic inside hidden IG sidebar: the "+" inside a rounded square (2 lines + rect/path)
+  const sidebarSvgs = Array.from(
+    document.querySelectorAll('[data-nista-ig-sidebar="1"] svg, nav svg'),
+  );
+  for (const svg of sidebarSvgs) {
+    if (svg.closest('#nista-shadow-root-host')) continue;
+    const aria = (svg.getAttribute('aria-label') || '').toLowerCase();
+    if (/home|search|explore|reels|messages|direct|notifications|like|profile|menu|more|threads|meta|dashboard|live|ad\b|repost/.test(aria)) {
+      continue;
+    }
+    const lineCount = svg.querySelectorAll('line').length;
+    const hasBox = Boolean(svg.querySelector('rect, path'));
+    if (lineCount === 2 && hasBox) {
+      const clickable = svg.closest('a, button, [role="button"], [role="link"], [tabindex="0"]');
+      if (clickable instanceof HTMLElement) return clickable;
+    }
+  }
+
+  return null;
+}
+
+function dispatchRealClick(el: HTMLElement): void {
+  const opts: MouseEventInit = { bubbles: true, cancelable: true, view: window };
+  el.dispatchEvent(new PointerEvent('pointerdown', { ...opts, pointerType: 'mouse' }));
+  el.dispatchEvent(new MouseEvent('mousedown', opts));
+  el.dispatchEvent(new PointerEvent('pointerup', { ...opts, pointerType: 'mouse' }));
+  el.dispatchEvent(new MouseEvent('mouseup', opts));
+  el.click();
+}
+
+function triggerIgCreatePost(): void {
+  const trigger = findIgCreateControl();
+
+  if (!trigger) {
+    window.dispatchEvent(
+      new CustomEvent('nista:toast', {
+        detail: {
+          msg: "IG's Create button wasn't found here — toggle 'Show Instagram Sidebar' in Settings → Appearance to use it.",
+          isError: true,
+        },
+      }),
+    );
+    return;
+  }
+
+  // Temporarily give the hidden IG sidebar layout bounds (invisible) so React poppers/menus anchor properly
+  const hiddenSidebar = trigger.closest('[data-nista-ig-sidebar="1"]') as HTMLElement | null;
+  const prevStyle = hiddenSidebar?.getAttribute('style') ?? null;
+  if (hiddenSidebar) {
+    hiddenSidebar.style.setProperty('display', 'block', 'important');
+    hiddenSidebar.style.setProperty('position', 'fixed', 'important');
+    hiddenSidebar.style.setProperty('left', '64px', 'important');
+    hiddenSidebar.style.setProperty('top', '64px', 'important');
+    hiddenSidebar.style.setProperty('width', '64px', 'important');
+    hiddenSidebar.style.setProperty('height', '400px', 'important');
+    hiddenSidebar.style.setProperty('opacity', '0', 'important');
+    hiddenSidebar.style.setProperty('visibility', 'hidden', 'important');
+    hiddenSidebar.style.setProperty('pointer-events', 'none', 'important');
+  }
+
+  dispatchRealClick(trigger);
+
+  // Poll up to 800ms for either the native Create dialog OR the Post submenu item
+  let attempts = 0;
+  const cleanupSidebar = () => {
+    if (!hiddenSidebar) return;
+    if (prevStyle === null) hiddenSidebar.removeAttribute('style');
+    else hiddenSidebar.setAttribute('style', prevStyle);
+  };
+
+  const poll = window.setInterval(() => {
+    attempts += 1;
+    if (document.querySelector('div[role="dialog"] input[type="file"]')) {
+      window.clearInterval(poll);
+      cleanupSidebar();
+      return;
+    }
+    const postItem = findVisibleCreateSubmenuPostItem();
+    if (postItem) {
+      window.clearInterval(poll);
+      dispatchRealClick(postItem);
+      cleanupSidebar();
+      return;
+    }
+    if (attempts >= 12) {
+      window.clearInterval(poll);
+      cleanupSidebar();
+    }
+  }, 65);
 }
 
 function findIgProfileNavLink(): HTMLAnchorElement | null {
@@ -396,6 +571,18 @@ export const Sidebar: React.FC<Props> = ({
 
           <button
             type="button"
+            className="nista-nav-item"
+            onClick={triggerIgCreatePost}
+            title="Create Post, Carousel or Reel (Instagram native editor)"
+          >
+            <span className="nista-rail-icon">
+              <ImagePlus size={collapsed ? 21 : 17} />
+            </span>
+            <span className={collapsed ? 'nista-label-text' : undefined}>Create Post</span>
+          </button>
+
+          <button
+            type="button"
             className={`nista-nav-item ${profileUsername && path === `/${profileUsername}/` ? 'active' : ''}`}
             onClick={() => {
               if (profileUsername) {
@@ -593,7 +780,7 @@ export const Sidebar: React.FC<Props> = ({
         <div className="nista-rail-footer">
           <button
             type="button"
-            className={`nista-nav-item ${settings.focus.panicBlur ? 'active' : ''}`}
+            className={`nista-nav-item nista-blur-btn ${settings.focus.panicBlur ? 'active' : ''}`}
             onClick={() => onUpdate({ focus: { panicBlur: !settings.focus.panicBlur } })}
             title={
               settings.focus.panicBlur
@@ -604,8 +791,9 @@ export const Sidebar: React.FC<Props> = ({
             <span className="nista-rail-icon">
               {settings.focus.panicBlur ? <EyeOff size={collapsed ? 20 : 16} /> : <Eye size={collapsed ? 20 : 16} />}
             </span>
-            <span className={collapsed ? 'nista-label-text' : undefined}>
-              {settings.focus.panicBlur ? 'Blur ON' : 'Blur Mode'}
+            <span className={collapsed ? 'nista-label-text' : undefined}>Blur Mode</span>
+            <span className={`nista-badge ${collapsed ? 'nista-label-text' : ''}`}>
+              {settings.focus.panicBlur ? 'ON' : 'OFF'}
             </span>
           </button>
           {collapsed && (
