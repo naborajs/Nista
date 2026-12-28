@@ -1,7 +1,22 @@
-import { extractThreadIdFromPath, extractUsernameFromPath, formatCompactDate } from '../shared/format';
-import { getProfilePicByUsername, getThreadMessages } from '../storage/db';
+import {
+  extractShortcodeFromPath,
+  extractThreadIdFromPath,
+  extractUsernameFromPath,
+  formatCompactDate,
+} from '../shared/format';
+import {
+  getPinnedItems,
+  getProfilePicByUsername,
+  getThreadMessages,
+  isItemPinned,
+} from '../storage/db';
 import type { NistaSettings, VaultMessage } from '../shared/types';
-import { resolveMediaContextFromElement, type ActiveMediaContext } from './media-actions';
+import { syncHoverControls } from './hover-controls';
+import {
+  resolveMediaContextFromElement,
+  togglePinForContext,
+  type ActiveMediaContext,
+} from './media-actions';
 
 export interface OverlayCallbacks {
   onQuickDownload: (ctx: ActiveMediaContext, mode: 'single' | 'all' | 'photo' | 'video') => void;
@@ -18,22 +33,66 @@ export interface OverlayCallbacks {
   onManualMarkSeen: (threadId?: string) => void;
   onManualMarkStorySeen: () => void;
   onToggleThreadAllow: (threadId: string) => void;
+  onTogglePin?: (ctx: ActiveMediaContext, rootEl?: HTMLElement) => Promise<boolean>;
+  onRepost?: (ctx: ActiveMediaContext, rootEl?: HTMLElement) => Promise<void>;
+  onOpenRawTab?: (ctx: ActiveMediaContext) => void;
+  onOpenStoryStudio?: () => void;
 }
 
 const TOOLBAR_ATTR = 'data-nista-toolbar';
 const PFP_ATTR = 'data-nista-pfp-bound';
 const DM_BAR_ID = 'nista-dm-header-controls';
-const STORY_DOCK_ID = 'nista-story-dock';
+const ADD_STORY_BTN_ID = 'nista-add-story-tray-btn';
+const ADD_STORY_LI_ID = 'nista-add-story-tray-li';
 const DELETED_CONTAINER_ID = 'nista-deleted-thread-banner';
+const IG_SIDEBAR_ATTR = 'data-nista-ig-sidebar';
+const IG_DRAWER_ATTR = 'data-nista-ig-drawer';
+const DM_SAFE_ATTR = 'data-nista-dm-safe';
 
-// Crisp monochrome icons matching native Instagram stroke weight (2px)
+// Crisp monochrome icons matching native Instagram stroke weight (1.85-2px)
 const SVG_DOWNLOAD_ONE = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v12"/><path d="m7.5 11.5 4.5 4.5 4.5-4.5"/><path d="M5 20h14"/></svg>`;
 const SVG_DOWNLOAD_ALL = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="13" height="13" rx="2"/><path d="M8 21h11a2 2 0 0 0 2-2V8"/><path d="m6.8 9.2 2.7 2.8 2.7-2.8"/><path d="M9.5 6.4v5.3"/></svg>`;
-const SVG_IMAGE = `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-4.5-4.5L6 21"/></svg>`;
-const SVG_EYE = `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>`;
-const SVG_EYE_OFF = `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c6.5 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.52 13.52 0 0 0 2 12s3.5 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><path d="M9.9 9.9a3 3 0 0 0 4.24 4.24"/><line x1="2" y1="2" x2="22" y2="22"/></svg>`;
+const SVG_PIN = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>`;
+const SVG_PIN_FILLED = `<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>`;
 const SVG_MORE = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>`;
-const SVG_EXPAND = `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>`;
+const SVG_PLUS = `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`;
+
+let dmObserverStarted = false;
+let dmTagScheduled = false;
+let inlinePinSyncRegistered = false;
+
+function applyInlinePinState(pinBtn: HTMLButtonElement, pinned: boolean): void {
+  pinBtn.dataset.pinned = pinned ? '1' : '0';
+  pinBtn.dataset.active = pinned ? '1' : '0';
+  pinBtn.setAttribute('aria-pressed', pinned ? 'true' : 'false');
+  pinBtn.innerHTML = pinned ? SVG_PIN_FILLED : SVG_PIN;
+  pinBtn.title = pinned ? 'Pinned in Nista (click to unpin)' : 'Pin post to Nista';
+}
+
+function ensureInlinePinSyncListener(): void {
+  if (inlinePinSyncRegistered) return;
+  inlinePinSyncRegistered = true;
+
+  window.addEventListener('nista:counts-changed', () => {
+    void getPinnedItems(500)
+      .then((items) => {
+        const pinnedKeys = new Set(items.map((item) => item.key));
+        document
+          .querySelectorAll('button.nista-inline-btn[data-nista-pin-key]')
+          .forEach((el) => {
+            if (!(el instanceof HTMLButtonElement)) return;
+            const key = el.getAttribute('data-nista-pin-key') || '';
+            if (!key) return;
+            applyInlinePinState(el, pinnedKeys.has(key));
+          });
+      })
+      .catch(() => {});
+  });
+}
+
+function emitToast(msg: string, isError = false): void {
+  window.dispatchEvent(new CustomEvent('nista:toast', { detail: { msg, isError } }));
+}
 
 function makeBtn(
   className: string,
@@ -45,6 +104,7 @@ function makeBtn(
   btn.type = 'button';
   btn.className = className;
   btn.title = title;
+  btn.setAttribute('aria-label', title);
   btn.innerHTML = html;
   btn.addEventListener('click', (e) => {
     e.preventDefault();
@@ -55,11 +115,33 @@ function makeBtn(
 }
 
 function findBookmarkControl(root: HTMLElement): HTMLElement | null {
-  const svg = root.querySelector(
+  const svgs = root.querySelectorAll(
     'svg[aria-label="Save"], svg[aria-label="Remove"], svg[aria-label="Unsave"]',
   );
-  if (!svg) return null;
-  return (svg.closest('div[role="button"], button') || svg.parentElement) as HTMLElement | null;
+  for (const svg of svgs) {
+    if (svg.closest('header')) continue;
+    const btn = (svg.closest('div[role="button"], button') || svg.parentElement) as HTMLElement | null;
+    if (btn && !btn.closest('header')) return btn;
+  }
+  return null;
+}
+
+function findBottomActionSectionFallback(root: HTMLElement): HTMLElement | null {
+  const actionSvgs = root.querySelectorAll(
+    'svg[aria-label="Like"], svg[aria-label="Unlike"], svg[aria-label="Comment"], svg[aria-label="Share"], svg[aria-label="Share Post"]',
+  );
+  for (const svg of actionSvgs) {
+    if (svg.closest('header')) continue;
+    const section = svg.closest('section') as HTMLElement | null;
+    if (section && !section.closest('header')) {
+      return section;
+    }
+    const row = svg.closest('div') as HTMLElement | null;
+    if (row && !row.closest('header')) {
+      return row.parentElement || row;
+    }
+  }
+  return null;
 }
 
 function hasCarouselIndicator(root: HTMLElement): boolean {
@@ -69,163 +151,343 @@ function hasCarouselIndicator(root: HTMLElement): boolean {
   );
 }
 
-function findStoryViewportRoot(): HTMLElement {
-  const videos = Array.from(document.querySelectorAll('video')).filter((v) => {
-    const r = v.getBoundingClientRect();
-    return r.width > 180 && r.height > 240;
-  });
-  if (videos[0]) {
-    return (videos[0].closest('section, main, div[role="dialog"]') || document.body) as HTMLElement;
-  }
-  const imgs = Array.from(document.querySelectorAll('img')).filter((img) => {
-    const r = img.getBoundingClientRect();
-    return r.width > 200 && r.height > 240 && !img.alt?.toLowerCase().includes('profile picture');
-  });
-  if (imgs[0]) {
-    return (imgs[0].closest('section, main, div[role="dialog"]') || document.body) as HTMLElement;
-  }
-  return document.body;
+function cleanupRetiredOverlays(): void {
+  document.getElementById('nista-story-dock')?.remove();
+  document.querySelectorAll('.nista-reel-actions, .nista-media-toolbar').forEach((el) => el.remove());
 }
 
-function injectStoryControls(settings: NistaSettings, callbacks: OverlayCallbacks): void {
-  const onStories = /^\/stories\//i.test(location.pathname);
-  const existingDock = document.getElementById(STORY_DOCK_ID);
-
-  if (!onStories) {
-    existingDock?.remove();
-    return;
+function isDrawerElement(el: HTMLElement): boolean {
+  if (el.querySelector('input[aria-label="Search input"], input[placeholder="Search"]')) {
+    return true;
   }
+  const hasNotificationsHeading = Array.from(el.querySelectorAll('h2, span')).some(
+    (n) => n.textContent?.trim() === 'Notifications',
+  );
+  if (hasNotificationsHeading && !el.querySelector('a[href="/"]')) {
+    return true;
+  }
+  return false;
+}
 
-  // Always mount a sleek guaranteed Story bar at bottom-right matching Screenshot 2
-  // (works even on own stories, highlights, or when IG changes Story reply markup).
-  const storyKey = location.pathname;
-  if (existingDock && existingDock.getAttribute('data-story-key') === storyKey) {
-    const eyeBtn = existingDock.querySelector('[data-role="eye"]') as HTMLButtonElement | null;
-    if (eyeBtn) {
-      eyeBtn.innerHTML = settings.ghost.enabled && settings.ghost.hideStorySeen ? SVG_EYE_OFF : SVG_EYE;
-      eyeBtn.title =
-        settings.ghost.enabled && settings.ghost.hideStorySeen
-          ? 'Ghost ON (hidden). Click to mark this story as viewed.'
-          : 'Story views are visible (Ghost OFF)';
+function hasNestedDrawerOrDialog(el: HTMLElement): boolean {
+  if (el.matches('[role="dialog"]') || Boolean(el.querySelector('[role="dialog"]'))) {
+    return true;
+  }
+  if (isDrawerElement(el)) return true;
+  const headings = el.querySelectorAll('h2, span');
+  for (const node of headings) {
+    if (node.textContent?.trim() === 'Notifications') {
+      const panel = node.closest('div');
+      if (panel && !panel.querySelector('a[href="/"]')) return true;
     }
-    return;
   }
-  existingDock?.remove();
-
-  const dock = document.createElement('div');
-  dock.id = STORY_DOCK_ID;
-  dock.setAttribute('data-story-key', storyKey);
-  dock.className = 'nista-story-dock';
-
-  // 1. Download Story (smart photo/video)
-  dock.appendChild(
-    makeBtn('nista-story-btn', `${SVG_DOWNLOAD_ONE}<span>Save</span>`, 'Download story (Nista)', async () => {
-      const ctx = await resolveMediaContextFromElement(findStoryViewportRoot());
-      callbacks.onQuickDownload(ctx, 'single');
-    }),
-  );
-
-  // 2. Download as Image (solves 30s music-over-photo stories!)
-  dock.appendChild(
-    makeBtn('nista-story-btn', `${SVG_IMAGE}<span>Image</span>`, 'Download as clean Image (no 30s music loop)', async () => {
-      const ctx = await resolveMediaContextFromElement(findStoryViewportRoot());
-      callbacks.onQuickDownload(ctx, 'photo');
-    }),
-  );
-
-  // 3. Eye button — show/send view receipt when YOU want to
-  const isHidden = settings.ghost.enabled && settings.ghost.hideStorySeen;
-  const eyeBtn = makeBtn(
-    `nista-story-btn`,
-    isHidden ? SVG_EYE_OFF : SVG_EYE,
-    isHidden
-      ? 'Hidden (Ghost ON). Click to send view for this story.'
-      : 'Visible (Ghost Story OFF)',
-    () => {
-      callbacks.onManualMarkStorySeen();
-      eyeBtn.classList.add('active-eye');
-      eyeBtn.innerHTML = SVG_EYE;
-      window.setTimeout(() => {
-        eyeBtn.classList.remove('active-eye');
-      }, 2500);
-    },
-  );
-  eyeBtn.setAttribute('data-role', 'eye');
-  dock.appendChild(eyeBtn);
-
-  // 4. Open big viewer / external tab
-  dock.appendChild(
-    makeBtn('nista-story-btn', SVG_EXPAND, 'Open big viewer / new tab', async () => {
-      const ctx = await resolveMediaContextFromElement(findStoryViewportRoot());
-      callbacks.onOpenLightbox({
-        title: `@${ctx.username}`,
-        subtitle: ctx.takenAt ? formatCompactDate(ctx.takenAt, settings.ux.exactDate24h) : 'Story',
-        imageUrl: ctx.currentImageUrl,
-        videoUrl: ctx.currentVideoUrl,
-        audioUrl: ctx.audioUrl,
-        isMusicPhoto: ctx.hasMusicOrAudio,
-        ctx,
-      });
-    }),
-  );
-
-  // 5. Options menu (Video / Photo / Audio / Folder)
-  dock.appendChild(
-    makeBtn('nista-story-btn', SVG_MORE, 'More: Photo / Video / Audio / Folder', async (ev) => {
-      const ctx = await resolveMediaContextFromElement(findStoryViewportRoot());
-      callbacks.onOpenDownloadMenu(ctx, (ev.currentTarget as HTMLElement).getBoundingClientRect());
-    }),
-  );
-
-  document.body.appendChild(dock);
+  return false;
 }
 
-function injectReelsControls(callbacks: OverlayCallbacks): void {
-  if (!/^\/reels?(?:\/|$)/i.test(location.pathname)) return;
+function tagNativeIgSidebar(settings: NistaSettings): void {
+  if (/^\/stories\//i.test(location.pathname)) return;
 
-  // Target every Reel save/bookmark control inside the vertical action rail
-  const saves = document.querySelectorAll('svg[aria-label="Save"], svg[aria-label="Remove"]');
-  for (const svg of saves) {
-    const btnWrap = (svg.closest('div[role="button"], button') || svg.parentElement) as HTMLElement | null;
-    if (!btnWrap || btnWrap.closest('article')) continue;
-    const rail = btnWrap.parentElement;
-    if (!rail || rail.getAttribute(TOOLBAR_ATTR) === 'reel') continue;
+  // Validate any existing drawer tags (clear if closed or detached)
+  document.querySelectorAll(`[${IG_DRAWER_ATTR}="1"]`).forEach((el) => {
+    if (!(el instanceof HTMLElement)) return;
+    const r = el.getBoundingClientRect();
+    if (!isDrawerElement(el) || r.width < 120 || r.height < 120) {
+      el.removeAttribute(IG_DRAWER_ATTR);
+    }
+  });
 
-    rail.setAttribute(TOOLBAR_ATTR, 'reel');
+  // Tag open IG slide-out drawers (Search / Notifications) so CSS shifts them past Nista sidebar
+  const dialogsOrFixed = document.querySelectorAll('div');
+  for (const el of dialogsOrFixed) {
+    if (!(el instanceof HTMLElement)) continue;
+    if (el.closest('#nista-shadow-root-host')) continue;
+    if (el.querySelector('main, div[role="main"]')) continue;
+    if (!isDrawerElement(el)) continue;
+    const style = window.getComputedStyle(el);
+    if (style.position !== 'fixed' && style.position !== 'absolute') continue;
+    const r = el.getBoundingClientRect();
+    if (r.width >= 240 && r.width <= 480 && r.height > window.innerHeight * 0.5 && r.left < 380) {
+      el.removeAttribute(IG_SIDEBAR_ATTR);
+      el.setAttribute(IG_DRAWER_ATTR, '1');
+      break;
+    }
+  }
 
-    const group = document.createElement('div');
-    group.className = 'nista-reel-actions';
+  // Keep valid existing sidebar tag (even when display:none makes rect 0x0),
+  // but immediately untag if a drawer/dialog mounted inside it!
+  const existingSidebar = document.querySelector(`[${IG_SIDEBAR_ATTR}="1"]`) as HTMLElement | null;
+  if (existingSidebar) {
+    if (
+      existingSidebar.querySelector('main, div[role="main"]') ||
+      existingSidebar.closest('#nista-shadow-root-host') ||
+      hasNestedDrawerOrDialog(existingSidebar)
+    ) {
+      existingSidebar.removeAttribute(IG_SIDEBAR_ATTR);
+    } else if (!settings.ux.sidebarEnabled || settings.ux.showInstagramSidebar) {
+      return;
+    } else {
+      return;
+    }
+  }
 
-    const getReelRoot = (): HTMLElement =>
-      (rail.closest('section, main, div[style*="height"]') || document.body) as HTMLElement;
+  // Find IG's native narrow left nav rail from Home/Explore/Reels anchors
+  const navAnchor =
+    document.querySelector('a[href="/"] svg[aria-label="Home"]') ||
+    document.querySelector('svg[aria-label="Home"]') ||
+    document.querySelector('a[href="/explore/"]');
+  if (!navAnchor) return;
 
-    group.appendChild(
-      makeBtn('nista-inline-btn', SVG_DOWNLOAD_ONE, 'Download Reel (Nista)', async () => {
-        const ctx = await resolveMediaContextFromElement(getReelRoot());
-        callbacks.onQuickDownload(ctx, 'video');
-      }),
+  let cur: HTMLElement | null = navAnchor.parentElement;
+  let candidate: HTMLElement | null = null;
+  let steps = 0;
+
+  while (cur && cur !== document.body && cur !== document.documentElement && steps < 12) {
+    if (
+      cur.closest('#nista-shadow-root-host') ||
+      cur.querySelector('main, div[role="main"]') ||
+      hasNestedDrawerOrDialog(cur)
+    ) {
+      break;
+    }
+    const r = cur.getBoundingClientRect();
+    const hasNavItems = Boolean(
+      cur.querySelector('a[href="/explore/"], a[href="/reels/"], a[href="/direct/inbox/"]'),
     );
+    if (
+      hasNavItems &&
+      r.width > 20 &&
+      r.width <= 280 &&
+      r.height > window.innerHeight * 0.55 &&
+      r.left < 140
+    ) {
+      // Prefer the tightest narrow rail so sibling slide-out drawers are never wrapped
+      candidate = cur;
+      break;
+    }
+    cur = cur.parentElement;
+    steps += 1;
+  }
 
-    group.appendChild(
-      makeBtn('nista-inline-btn', SVG_MORE, 'More options: Photo / Video / Audio / Folder', async (ev) => {
-        const ctx = await resolveMediaContextFromElement(getReelRoot());
-        callbacks.onOpenDownloadMenu(ctx, (ev.currentTarget as HTMLElement).getBoundingClientRect());
-      }),
-    );
+  if (candidate) {
+    candidate.setAttribute(IG_SIDEBAR_ATTR, '1');
+  }
+}
 
-    rail.insertBefore(group, btnWrap);
+export function tagDmSafeContainers(): void {
+  const isDirect = location.pathname.startsWith('/direct');
+
+  // 1. On /direct/, tag DM thread lists & open chat panes inside main (NEVER tag body, main, or nav)
+  if (isDirect) {
+    const main = document.querySelector('main, div[role="main"]');
+    if (main) {
+      const dmContainers = main.querySelectorAll(
+        'div[role="list"], div[role="listbox"], div[role="grid"], div[role="log"], section',
+      );
+      for (const el of dmContainers) {
+        if (!(el instanceof HTMLElement)) continue;
+        if (el.matches('main, div[role="main"], nav, body, html')) continue;
+        if (el.closest('#nista-shadow-root-host')) continue;
+        el.setAttribute(DM_SAFE_ATTR, '1');
+      }
+    }
+  }
+
+  // 2. On any page, tag floating bottom-right Messages pill & expanded Messages drawer
+  const dmTriggers = document.querySelectorAll(
+    'svg[aria-label="Messages"], svg[aria-label="Messenger"], a[href^="/direct/"], [aria-label*="Messages" i]',
+  );
+
+  for (const node of dmTriggers) {
+    if (!(node instanceof HTMLElement || node instanceof SVGElement)) continue;
+    if (node.closest('#nista-shadow-root-host')) continue;
+    if (node.closest(`[${IG_SIDEBAR_ATTR}="1"]`)) continue;
+
+    const r = node.getBoundingClientRect();
+    const inBottomRight =
+      r.width > 0 &&
+      r.height > 0 &&
+      r.right > window.innerWidth - 540 &&
+      r.bottom > window.innerHeight - 660;
+    if (!inBottomRight) continue;
+
+    let cur = node.parentElement;
+    let best: HTMLElement | null = null;
+    let steps = 0;
+    while (cur && cur !== document.body && cur !== document.documentElement && steps < 10) {
+      if (
+        cur.matches('main, div[role="main"], nav, article, header') ||
+        cur.querySelector('main, div[role="main"], nav, article')
+      ) {
+        break;
+      }
+      const cr = cur.getBoundingClientRect();
+      const style = window.getComputedStyle(cur);
+      const isCompactFloating =
+        cr.width > 36 &&
+        cr.width <= 480 &&
+        cr.height > 28 &&
+        cr.height <= window.innerHeight * 0.9 &&
+        cr.right > window.innerWidth - 540 &&
+        cr.bottom > window.innerHeight - 700;
+
+      if (isCompactFloating) {
+        best = cur;
+        if (style.position === 'fixed') {
+          break;
+        }
+      }
+      cur = cur.parentElement;
+      steps += 1;
+    }
+
+    if (best && !best.matches('body, html, main, div[role="main"], nav')) {
+      best.setAttribute(DM_SAFE_ATTR, '1');
+    }
+  }
+}
+
+export function ensureDmSafeObserver(): void {
+  if (dmObserverStarted || !document.body) return;
+  dmObserverStarted = true;
+
+  const scheduleTag = () => {
+    if (dmTagScheduled) return;
+    dmTagScheduled = true;
+    window.requestAnimationFrame(() => {
+      dmTagScheduled = false;
+      tagDmSafeContainers();
+    });
+  };
+
+  const observer = new MutationObserver((mutations) => {
+    for (const m of mutations) {
+      for (const added of m.addedNodes) {
+        if (!(added instanceof HTMLElement)) continue;
+        if (added.closest('#nista-shadow-root-host')) continue;
+        if (
+          added.matches('div, section') &&
+          (added.querySelector(
+            'svg[aria-label="Messages"], svg[aria-label="Messenger"], a[href^="/direct/"], [aria-label*="Messages" i]',
+          ) ||
+            added.matches('[role="dialog"]') ||
+            location.pathname.startsWith('/direct'))
+        ) {
+          scheduleTag();
+          return;
+        }
+      }
+    }
+  });
+
+  observer.observe(document.body, { childList: true, subtree: true });
+}
+
+function injectAddStoryTrayButton(callbacks: OverlayCallbacks): void {
+  const existingBtn = document.getElementById(ADD_STORY_BTN_ID);
+  const existingLi = document.getElementById(ADD_STORY_LI_ID);
+
+  if (location.pathname !== '/') {
+    existingLi?.remove();
+    existingBtn?.remove();
+    return;
+  }
+
+  const storyItems = Array.from(
+    document.querySelectorAll(
+      '[role="button"][aria-label^="Story by"], button[aria-label^="Story by"], a[href^="/stories/"]',
+    ),
+  ).filter((el) => {
+    if (!(el instanceof HTMLElement)) return false;
+    if (el.closest(`article, [${DM_SAFE_ATTR}="1"], #nista-shadow-root-host`)) return false;
+    const r = el.getBoundingClientRect();
+    return r.width >= 40 && r.height >= 40 && r.top >= 0 && r.top < 280;
+  });
+
+  if (!storyItems.length) return;
+
+  const firstStory = storyItems[0] as HTMLElement;
+  const ul = firstStory.closest('ul');
+  let tray: HTMLElement | null = ul as HTMLElement | null;
+
+  if (!tray) {
+    let cur = firstStory.parentElement;
+    let steps = 0;
+    while (cur && cur !== document.body && steps < 5) {
+      const style = window.getComputedStyle(cur);
+      if (
+        (style.display === 'flex' || style.display === 'inline-flex') &&
+        cur.children.length >= 2 &&
+        !cur.closest(`article, [${DM_SAFE_ATTR}="1"]`)
+      ) {
+        tray = cur;
+        break;
+      }
+      cur = cur.parentElement;
+      steps += 1;
+    }
+  }
+
+  if (!tray) return;
+
+  if (existingBtn && tray.contains(existingBtn)) {
+    return;
+  }
+  existingLi?.remove();
+  existingBtn?.remove();
+
+  const btn = document.createElement('button');
+  btn.id = ADD_STORY_BTN_ID;
+  btn.type = 'button';
+  btn.className = 'nista-add-story-item';
+  btn.title = 'Add Story (Story Studio)';
+  btn.setAttribute('aria-label', 'Add Story');
+
+  const ring = document.createElement('span');
+  ring.className = 'nista-add-story-ring';
+  ring.innerHTML = SVG_PLUS;
+
+  const label = document.createElement('span');
+  label.className = 'nista-add-story-label';
+  label.textContent = 'Add Story';
+
+  btn.appendChild(ring);
+  btn.appendChild(label);
+
+  btn.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    window.dispatchEvent(new CustomEvent('nista:open-story-studio'));
+    callbacks.onOpenStoryStudio?.();
+  });
+
+  if (tray.tagName === 'UL') {
+    const li = document.createElement('li');
+    li.id = ADD_STORY_LI_ID;
+    Object.assign(li.style, {
+      listStyle: 'none',
+      display: 'inline-flex',
+      flexShrink: '0',
+      alignItems: 'flex-start',
+    });
+    li.appendChild(btn);
+    tray.prepend(li);
+  } else {
+    tray.prepend(btn);
   }
 }
 
 export function scanAndInjectMediaToolbars(settings: NistaSettings, callbacks: OverlayCallbacks): void {
-  // 1. Stories (guaranteed dock with Save + Image + Eye + Expand + More)
-  injectStoryControls(settings, callbacks);
+  cleanupRetiredOverlays();
+  ensureDmSafeObserver();
+  ensureInlinePinSyncListener();
+  tagNativeIgSidebar(settings);
+  tagDmSafeContainers();
+  injectAddStoryTrayButton(callbacks);
+  syncHoverControls(settings, callbacks);
+
   if (/^\/stories\//i.test(location.pathname)) return;
 
-  // 2. Reels vertical rail (next to Bookmark/Save)
-  injectReelsControls(callbacks);
-
-  // 3. Feed & Post articles — inline RIGHT beside the Bookmark/Save button (like Screenshot 1!)
+  // Feed & Post articles — inline bare symbols in bottom action bar beside Bookmark
   const articles = document.querySelectorAll('article');
   for (const art of articles) {
     if (!(art instanceof HTMLElement)) continue;
@@ -234,75 +496,81 @@ export function scanAndInjectMediaToolbars(settings: NistaSettings, callbacks: O
     if (rect.width < 220 || rect.height < 200) continue;
 
     const bookmarkBtn = findBookmarkControl(art);
-    if (bookmarkBtn?.parentElement) {
-      art.setAttribute(TOOLBAR_ATTR, '1');
+    const fallbackBar = bookmarkBtn ? null : findBottomActionSectionFallback(art);
+    if (!bookmarkBtn?.parentElement && !fallbackBar) continue;
 
-      const wrap = document.createElement('div');
-      wrap.className = 'nista-inline-actions';
-
-      // Download THIS item (single slide / photo / video)
-      wrap.appendChild(
-        makeBtn('nista-inline-btn', SVG_DOWNLOAD_ONE, 'Download this item (Nista)', async () => {
-          const ctx = await resolveMediaContextFromElement(art);
-          callbacks.onQuickDownload(ctx, 'single');
-        }),
-      );
-
-      // Download ALL items icon (shown for carousels / multi-card posts)
-      if (hasCarouselIndicator(art)) {
-        wrap.appendChild(
-          makeBtn('nista-inline-btn', SVG_DOWNLOAD_ALL, 'Download ALL slides in this post (Nista)', async () => {
-            const ctx = await resolveMediaContextFromElement(art);
-            callbacks.onQuickDownload(ctx, 'all');
-          }),
-        );
-      }
-
-      // Subtle chevron for Photo/Video/Audio/Folder picker
-      wrap.appendChild(
-        makeBtn('nista-inline-btn', SVG_MORE, 'Download options (Photo / Video / Folder)', async (ev) => {
-          const ctx = await resolveMediaContextFromElement(art);
-          callbacks.onOpenDownloadMenu(ctx, (ev.currentTarget as HTMLElement).getBoundingClientRect());
-        }),
-      );
-
-      // Place cleanly directly to the left of Instagram's Bookmark/Save button
-      bookmarkBtn.parentElement.style.display = 'inline-flex';
-      bookmarkBtn.parentElement.style.alignItems = 'center';
-      bookmarkBtn.insertAdjacentElement('beforebegin', wrap);
-      continue;
-    }
-
-    // Fallback: subtle corner bar only if Bookmark button isn't rendered in this layout
-    const mediaEl = art.querySelector('img[sizes], video') as HTMLElement | null;
-    if (!mediaEl) continue;
-    const host = (mediaEl.closest('div[role="button"], div > div') || art) as HTMLElement;
-    if (window.getComputedStyle(host).position === 'static') host.style.position = 'relative';
     art.setAttribute(TOOLBAR_ATTR, '1');
 
-    const bar = document.createElement('div');
-    bar.className = 'nista-media-toolbar';
-    bar.appendChild(
-      makeBtn('nista-icon-btn', SVG_DOWNLOAD_ONE, 'Download this item (Nista)', async () => {
+    const wrap = document.createElement('div');
+    wrap.className = 'nista-inline-actions';
+
+    // Download THIS item (single slide / photo / video)
+    wrap.appendChild(
+      makeBtn('nista-inline-btn', SVG_DOWNLOAD_ONE, 'Download this item (Nista)', async () => {
         const ctx = await resolveMediaContextFromElement(art);
         callbacks.onQuickDownload(ctx, 'single');
       }),
     );
+
+    // Download ALL items icon (shown for carousels / multi-card posts)
     if (hasCarouselIndicator(art)) {
-      bar.appendChild(
-        makeBtn('nista-icon-btn', SVG_DOWNLOAD_ALL, 'Download ALL slides (Nista)', async () => {
+      wrap.appendChild(
+        makeBtn('nista-inline-btn', SVG_DOWNLOAD_ALL, 'Download ALL slides in this post (Nista)', async () => {
           const ctx = await resolveMediaContextFromElement(art);
           callbacks.onQuickDownload(ctx, 'all');
         }),
       );
     }
-    bar.appendChild(
-      makeBtn('nista-icon-btn', SVG_MORE, 'More options', async (ev) => {
+
+    // Pin toggle icon
+    const pinBtn = makeBtn('nista-inline-btn', SVG_PIN, 'Pin post to Nista', async () => {
+      const ctx = await resolveMediaContextFromElement(art);
+      if (ctx.key) pinBtn.setAttribute('data-nista-pin-key', ctx.key);
+      const pinned = callbacks.onTogglePin
+        ? await callbacks.onTogglePin(ctx, art)
+        : await togglePinForContext(ctx);
+      applyInlinePinState(pinBtn, pinned);
+      emitToast(pinned ? 'Pinned to Nista' : 'Removed from Pinned');
+    });
+    pinBtn.setAttribute('aria-pressed', 'false');
+    wrap.appendChild(pinBtn);
+
+    // Subtle chevron for Photo/Video/Audio/Folder picker
+    wrap.appendChild(
+      makeBtn('nista-inline-btn', SVG_MORE, 'Download options (Photo / Video / Folder)', async (ev) => {
         const ctx = await resolveMediaContextFromElement(art);
         callbacks.onOpenDownloadMenu(ctx, (ev.currentTarget as HTMLElement).getBoundingClientRect());
       }),
     );
-    host.appendChild(bar);
+
+    if (bookmarkBtn?.parentElement) {
+      bookmarkBtn.parentElement.style.display = 'inline-flex';
+      bookmarkBtn.parentElement.style.alignItems = 'center';
+      bookmarkBtn.insertAdjacentElement('beforebegin', wrap);
+    } else if (fallbackBar) {
+      wrap.style.marginLeft = 'auto';
+      fallbackBar.appendChild(wrap);
+    }
+
+    // Stamp pin key and sync initial pin icon state
+    const postLink = art.querySelector('a[href*="/p/"], a[href*="/reel/"], a[href*="/reels/"]') as HTMLAnchorElement | null;
+    const code =
+      (postLink?.href && extractShortcodeFromPath(new URL(postLink.href).pathname)) ||
+      extractShortcodeFromPath(location.pathname);
+    if (code) {
+      pinBtn.setAttribute('data-nista-pin-key', code);
+      void isItemPinned(code)
+        .then((pinned) => applyInlinePinState(pinBtn, pinned))
+        .catch(() => {});
+    } else {
+      void resolveMediaContextFromElement(art)
+        .then(async (ctx) => {
+          if (ctx.key) pinBtn.setAttribute('data-nista-pin-key', ctx.key);
+          const pinned = await isItemPinned(ctx.key);
+          applyInlinePinState(pinBtn, pinned);
+        })
+        .catch(() => {});
+    }
   }
 }
 
@@ -366,6 +634,7 @@ export function injectDmHeaderControls(settings: NistaSettings, callbacks: Overl
   bar.id = DM_BAR_ID;
   bar.setAttribute('data-thread', threadId);
   bar.setAttribute('data-allowed', String(isAllowed));
+  bar.setAttribute(DM_SAFE_ATTR, '1');
   Object.assign(bar.style, {
     position: 'fixed',
     top: '12px',
@@ -447,6 +716,7 @@ export async function renderDeletedMessagesBanner(settings: NistaSettings): Prom
   wrap.id = DELETED_CONTAINER_ID;
   wrap.setAttribute('data-count', String(deleted.length));
   wrap.setAttribute('data-thread', threadId);
+  wrap.setAttribute(DM_SAFE_ATTR, '1');
   Object.assign(wrap.style, {
     position: 'fixed',
     bottom: '76px',
