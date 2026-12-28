@@ -708,6 +708,13 @@ export function buildPageStylesCss(
       opacity: 0 !important;
       pointer-events: none !important;
     }
+    /* Hide Instagram's thin native Story progress line while Nista's controllable seek bar replaces it (one line only!) */
+    [data-nista-story-progress="1"] {
+      opacity: 0 !important;
+      visibility: hidden !important;
+      pointer-events: none !important;
+      transition: opacity 0.14s ease !important;
+    }
 
     /* Unified hover-only controls for Reels, Videos & Stories */
     .nista-hover-stage {
@@ -1204,4 +1211,22 @@ export function applyPageStyles(focus: FocusSettings, ux: UxSettings): void {
   const isLight = theme === 'cream-white' || theme === 'coral-light';
   document.documentElement.style.colorScheme = isLight ? 'light' : 'dark';
   style.textContent = buildPageStylesCss(focus, ux, location.pathname);
+
+  // Mirror minimal prepaint state for 0ms document_start anti-flash on next open
+  try {
+    localStorage.setItem(
+      '__nista_prepaint_v1__',
+      JSON.stringify({
+        theme,
+        panicBlur: Boolean(focus.panicBlur),
+        panicBlurChats: focus.panicBlurChats !== false,
+        blurDensity: focus.blurDensity || 10,
+      }),
+    );
+  } catch {
+    // ignore storage errors
+  }
+
+  // Remove prepaint shim once authoritative dynamic styles are mounted
+  document.getElementById('nista-prepaint-styles')?.remove();
 }
