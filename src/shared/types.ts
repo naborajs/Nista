@@ -46,6 +46,9 @@ export interface DownloadSettings {
   bundleCarouselAsZip: boolean;
   promptCategoryOnClick: boolean;
   preferPhotoForMusicStories: boolean;
+  autoSaveStories: boolean;
+  autoSaveStoryUsers: string[];
+  autoSaveLastChecked: Record<string, number>;
 }
 
 export interface VaultSettings {
@@ -188,6 +191,13 @@ export interface DownloadLogEntry {
   at: number;
 }
 
+export interface AutoSavedStoryRecord {
+  storyId: string;
+  username: string;
+  mediaType: 'image' | 'video';
+  savedAt: number;
+}
+
 export interface PinnedItem {
   key: string; // shortcode or storyId
   kind: 'post' | 'reel' | 'story';
@@ -253,6 +263,7 @@ export interface BatchDownloadItem {
   url: string;
   filename: string;
   kind: 'image' | 'video' | 'audio';
+  subfolder?: string;
 }
 
 export type BgMessage =
