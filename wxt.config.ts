@@ -4,11 +4,11 @@ export default defineConfig({
   modules: ['@wxt-dev/module-react'],
   srcDir: 'src',
   manifest: {
-    name: 'Nista — Instagram Privacy & Power Suite',
+    name: 'Nista — Instagram Ghost Mode, Vault & Downloader',
     short_name: 'Nista',
     description:
-      'Local-first Ghost Mode (Stories, DMs, Typing, Reels watch history), Anti-Delete DM Vault, Scheduled DMs (/schedule), Story Studio, Max-Quality Carousel & Story Downloader, Reel Loop Guard & Multi-Account Switcher for Instagram Web.',
-    version: '1.0.0',
+      'Open-source local-first Instagram Web extension: Ghost Mode (anonymous Stories, DMs, Typing, Reels history), Anti-Delete DM Vault, Auto-Save MP4 Stories, Story Looping, Single-Folder Bulk Downloader, Screen-Share Blur Mode, Scheduled DMs & Multi-Account Switcher.',
+    version: '1.1.0',
     permissions: [
       'storage',
       'unlimitedStorage',
