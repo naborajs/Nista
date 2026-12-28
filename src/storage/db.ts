@@ -3,6 +3,7 @@ import type {
   ContactNote,
   DownloadLogEntry,
   MediaMeta,
+  PinnedItem,
   QuickReplyTemplate,
   StoryHistoryEntry,
   StoryViewerRecord,
@@ -69,13 +70,18 @@ interface NistaDbSchema extends DBSchema {
     key: string;
     value: CryptoKeyRecord;
   };
+  pinned_items: {
+    key: string;
+    value: PinnedItem;
+    indexes: { 'by-pinnedAt': number };
+  };
 }
 
 let dbPromise: Promise<IDBPDatabase<NistaDbSchema>> | null = null;
 
 export function getDb(): Promise<IDBPDatabase<NistaDbSchema>> {
   if (!dbPromise) {
-    dbPromise = openDB<NistaDbSchema>('nista_vault', 2, {
+    dbPromise = openDB<NistaDbSchema>('nista_vault', 3, {
       upgrade(db, oldVersion) {
         if (oldVersion < 1) {
           const msgStore = db.createObjectStore('messages', { keyPath: 'messageId' });
@@ -101,11 +107,36 @@ export function getDb(): Promise<IDBPDatabase<NistaDbSchema>> {
           db.createObjectStore('crypto_keys', { keyPath: 'id' });
         }
         if (oldVersion < 2) {
-          const viewerStore = db.createObjectStore('story_viewers', { keyPath: 'key' });
-          viewerStore.createIndex('by-storyId', 'storyId');
-          viewerStore.createIndex('by-firstDetectedAt', 'firstDetectedAt');
+          if (!db.objectStoreNames.contains('story_viewers')) {
+            const viewerStore = db.createObjectStore('story_viewers', { keyPath: 'key' });
+            viewerStore.createIndex('by-storyId', 'storyId');
+            viewerStore.createIndex('by-firstDetectedAt', 'firstDetectedAt');
+          }
+        }
+        if (oldVersion < 3) {
+          if (!db.objectStoreNames.contains('pinned_items')) {
+            const pinnedStore = db.createObjectStore('pinned_items', { keyPath: 'key' });
+            pinnedStore.createIndex('by-pinnedAt', 'pinnedAt');
+          }
         }
       },
+      blocking(_currentVersion, _blockedVersion, event) {
+        const target = event?.target as IDBDatabase | null;
+        try {
+          target?.close();
+        } catch {
+          // ignore close errors
+        }
+        const current = dbPromise;
+        dbPromise = null;
+        void current?.then((d) => d.close()).catch(() => {});
+      },
+      terminated() {
+        dbPromise = null;
+      },
+    }).catch((err) => {
+      dbPromise = null;
+      throw err;
     });
   }
   return dbPromise;
@@ -350,6 +381,43 @@ export async function clearDownloadLog(): Promise<void> {
   await db.clear('download_log');
 }
 
+export async function getDownloadCount(): Promise<number> {
+  const db = await getDb();
+  return db.count('download_log');
+}
+
+export async function upsertPinnedItem(item: PinnedItem): Promise<void> {
+  const db = await getDb();
+  await db.put('pinned_items', item);
+}
+
+export async function removePinnedItem(key: string): Promise<void> {
+  const db = await getDb();
+  await db.delete('pinned_items', key);
+}
+
+export async function getPinnedItems(limit = 200): Promise<PinnedItem[]> {
+  const db = await getDb();
+  const all = await db.getAllFromIndex('pinned_items', 'by-pinnedAt');
+  return all.reverse().slice(0, limit);
+}
+
+export async function isItemPinned(key: string): Promise<boolean> {
+  const db = await getDb();
+  const item = await db.get('pinned_items', key);
+  return Boolean(item);
+}
+
+export async function clearPinnedItems(): Promise<void> {
+  const db = await getDb();
+  await db.clear('pinned_items');
+}
+
+export async function getPinnedCount(): Promise<number> {
+  const db = await getDb();
+  return db.count('pinned_items');
+}
+
 export async function getQuickReplies(): Promise<QuickReplyTemplate[]> {
   const db = await getDb();
   const rows = await db.getAll('quick_replies');
@@ -390,6 +458,7 @@ export async function exportAllVaultData(): Promise<Record<string, unknown>> {
     storyHistory: await db.getAll('story_history'),
     storyViewers: await db.getAll('story_viewers'),
     downloadLog: await db.getAll('download_log'),
+    pinnedItems: await db.getAll('pinned_items'),
     quickReplies: await db.getAll('quick_replies'),
     contactNotes: await db.getAll('contact_notes'),
   };
