@@ -1,4 +1,4 @@
-export type NistaTheme = 'royal-dark' | 'royal-black' | 'cream-white';
+export type NistaTheme = 'royal-dark' | 'royal-black' | 'cream-white' | 'coral-light' | 'coral-dark';
 
 export type GhostCategory =
   | 'story_seen'
