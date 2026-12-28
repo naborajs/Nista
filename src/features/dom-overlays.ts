@@ -57,6 +57,9 @@ const SVG_PIN = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" str
 const SVG_PIN_FILLED = `<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>`;
 const SVG_MORE = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>`;
 const SVG_PLUS = `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`;
+const SVG_EYE = `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>`;
+const SVG_EYE_OFF = `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c6.5 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.52 13.52 0 0 0 2 12s3.5 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><path d="M9.9 9.9a3 3 0 0 0 4.24 4.24"/><line x1="2" y1="2" x2="22" y2="22"/></svg>`;
+const SVG_CHECK_DOUBLE = `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 7 17l-5-5"/><path d="m22 10-7.5 7.5L13 16"/></svg>`;
 
 let dmObserverStarted = false;
 let dmTagScheduled = false;
@@ -650,51 +653,28 @@ export function injectDmHeaderControls(settings: NistaSettings, callbacks: Overl
   bar.setAttribute(DM_SAFE_ATTR, '1');
   Object.assign(bar.style, {
     position: 'fixed',
-    top: '12px',
+    top: '14px',
     right: '20px',
     zIndex: '99990',
     display: 'inline-flex',
     alignItems: 'center',
     gap: '4px',
-    padding: '4px',
-    borderRadius: '999px',
-    background: 'rgba(10, 10, 10, 0.9)',
-    backdropFilter: 'blur(12px)',
-    border: '1px solid rgba(255,255,255,0.14)',
-    boxShadow: '0 8px 24px rgba(0,0,0,0.55)',
-    fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
-    fontSize: '11px',
   });
 
-  const markBtn = document.createElement('button');
-  markBtn.type = 'button';
-  markBtn.textContent = isAllowed ? 'Ghost OFF here' : 'Mark Seen';
-  Object.assign(markBtn.style, {
-    border: 'none',
-    borderRadius: '999px',
-    padding: '5px 11px',
-    background: '#ffffff',
-    color: '#000000',
-    fontWeight: '600',
-    fontSize: '11px',
-    cursor: 'pointer',
-  });
-  markBtn.addEventListener('click', () => callbacks.onManualMarkSeen(threadId));
+  // Clean bare monochrome symbols (zero boxy pill backgrounds)
+  const markBtn = makeBtn(
+    'nista-inline-btn',
+    SVG_CHECK_DOUBLE,
+    'Mark this chat as Seen once',
+    () => callbacks.onManualMarkSeen(threadId),
+  );
 
-  const allowBtn = document.createElement('button');
-  allowBtn.type = 'button';
-  allowBtn.textContent = isAllowed ? 'Re-enable Ghost' : 'Allow Seen';
-  Object.assign(allowBtn.style, {
-    border: '1px solid rgba(255,255,255,0.16)',
-    borderRadius: '999px',
-    padding: '5px 10px',
-    background: 'transparent',
-    color: '#d4d4d8',
-    fontWeight: '500',
-    fontSize: '11px',
-    cursor: 'pointer',
-  });
-  allowBtn.addEventListener('click', () => callbacks.onToggleThreadAllow(threadId));
+  const allowBtn = makeBtn(
+    'nista-inline-btn',
+    isAllowed ? SVG_EYE : SVG_EYE_OFF,
+    isAllowed ? 'Ghost OFF for this chat (click to re-enable)' : 'Ghost ON for this chat (click to allow Seen)',
+    () => callbacks.onToggleThreadAllow(threadId),
+  );
 
   bar.appendChild(markBtn);
   bar.appendChild(allowBtn);
