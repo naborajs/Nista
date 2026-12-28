@@ -68,9 +68,11 @@ export const DEFAULT_SETTINGS: NistaSettings = {
     maxMediaCacheMb: 250,
     keepStoryGhostHistory: true,
     trackOwnStoryViewers: true,
+    showInlineViewerTimes: true,
+    trackLikeChanges: true,
   },
   ux: {
-    sidebarCollapsed: false,
+    sidebarCollapsed: true,
     sidebarEnabled: true,
     sidebarWidth: 228,
     modalHeightVh: 82,
@@ -170,6 +172,8 @@ export function countActiveFeatures(s: NistaSettings): {
     s.vault.enabled,
     s.vault.keepStoryGhostHistory,
     s.vault.trackOwnStoryViewers,
+    s.vault.showInlineViewerTimes,
+    s.vault.trackLikeChanges,
     s.vault.cacheMediaLocally,
   ];
   const appFlags = [
