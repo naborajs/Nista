@@ -2,6 +2,7 @@ import JSZip from 'jszip';
 import { syncDnrRules } from '../ghost/dnr-rules';
 import {
   clearDownloadLog,
+  deleteDownloadLogByIds,
   deleteScheduledDm,
   deleteScheduledStory,
   getDownloadCount,
@@ -11,9 +12,20 @@ import {
   listScheduledDms,
   listScheduledStories,
   logDownload,
+  markStoryAutoSaved,
   saveScheduledDm,
   saveScheduledStory,
 } from '../storage/db';
+import {
+  clearAutoSaveHistory,
+  getAutoSaveOverview,
+  getStoryGqlTemplate,
+  handlePassiveAutoSaveStory,
+  runAutoSaveCheck,
+  saveStoryGqlTemplate,
+  saveWwwClaim,
+  updateAutoSaveAccountStatus,
+} from '../storage/autosave-store';
 import {
   autoCaptureCurrentProfile,
   beginAddAccountFlow,
@@ -30,6 +42,7 @@ import { loadSettings, saveSettingsPatch, watchSettings } from '../storage/setti
 import { sendAnonymousHeartbeatIfDue } from '../shared/telemetry';
 import { makeId, sanitizeFilename, sanitizeFolderName } from '../shared/format';
 import type {
+  AutoSaveMetaItem,
   BatchDownloadItem,
   BgMessage,
   DownloadLogEntry,
@@ -39,10 +52,30 @@ import type {
 } from '../shared/types';
 
 const DM_ALARM_PREFIX = 'nista_dm_sched_';
+const AUTOSAVE_ALARM_NAME = 'nista_autosave_poll';
 
 // Only log a download to Vault AFTER Chrome confirms state === 'complete'
 // (cancelled/interrupted downloads are dropped and never appear in Vault).
-const pendingDownloads = new Map<number, Omit<DownloadLogEntry, 'id' | 'at'>>();
+const pendingDownloads = new Map<
+  number,
+  Omit<DownloadLogEntry, 'id' | 'at'> & {
+    autoSave?: AutoSaveMetaItem;
+    autoSaveItems?: AutoSaveMetaItem[];
+  }
+>();
+
+function notifyIgTabs(msg: Record<string, unknown>): void {
+  chrome.tabs
+    ?.query({ url: 'https://www.instagram.com/*' })
+    .then((tabs) => {
+      for (const tab of tabs) {
+        if (typeof tab.id === 'number') {
+          chrome.tabs.sendMessage(tab.id, msg).catch(() => {});
+        }
+      }
+    })
+    .catch(() => {});
+}
 
 async function blobToDataUrl(blob: Blob): Promise<string> {
   const buffer = await blob.arrayBuffer();
@@ -78,7 +111,10 @@ function buildDownloadPath(filename: string, category?: string): string {
   return folder ? `Nista/${folder}/${finalName}` : `Nista/${finalName}`;
 }
 
-async function handleSingleDownload(payload: DownloadRequest): Promise<{ ok: boolean; path?: string; error?: string }> {
+async function handleSingleDownload(
+  payload: DownloadRequest,
+  extraAutoSaveItems?: AutoSaveMetaItem[],
+): Promise<{ ok: boolean; path?: string; error?: string }> {
   const targetPath = buildDownloadPath(payload.filename, payload.category);
   const ownerUserId = await getActiveUserId().catch(() => undefined);
   const downloadId = await chrome.downloads.download({
@@ -95,6 +131,8 @@ async function handleSingleDownload(payload: DownloadRequest): Promise<{ ok: boo
     sourceUrl: payload.isDataUrl ? undefined : payload.url,
     username: payload.username,
     ownerUserId,
+    autoSave: payload.autoSave,
+    autoSaveItems: extraAutoSaveItems,
   });
   return { ok: true, path: targetPath };
 }
@@ -106,13 +144,16 @@ async function handleBatchDownload(
   username?: string,
   asZip?: boolean,
   zipName?: string,
+  autoSaveItems?: AutoSaveMetaItem[],
 ): Promise<{ ok: boolean; count: number; error?: string }> {
   if (!items.length) return { ok: false, count: 0, error: 'No media items found' };
 
   if (asZip) {
     const zip = new JSZip();
+    const addedAutoSave: AutoSaveMetaItem[] = [];
     let addedFiles = 0;
-    for (const item of items) {
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i]!;
       try {
         const resp = await fetch(item.url, { credentials: 'omit' });
         if (!resp.ok) continue;
@@ -127,6 +168,7 @@ async function handleBatchDownload(
         const entryPath = safeSub ? `${safeSub}/${item.filename}` : item.filename;
         zip.file(entryPath, buf);
         addedFiles += 1;
+        if (autoSaveItems?.[i]) addedAutoSave.push(autoSaveItems[i]!);
       } catch {
         // skip individual unreachable item and continue zipping remaining media
       }
@@ -137,20 +179,24 @@ async function handleBatchDownload(
     const zipBlob = await zip.generateAsync({ type: 'blob' });
     const dataUrl = await blobToDataUrl(zipBlob);
     const targetName = zipName || `${username || 'instagram'}_carousel_${Date.now()}.zip`;
-    await handleSingleDownload({
-      url: dataUrl,
-      filename: targetName,
-      category,
-      reason,
-      mediaType: 'zip',
-      username,
-      isDataUrl: true,
-    });
+    await handleSingleDownload(
+      {
+        url: dataUrl,
+        filename: targetName,
+        category,
+        reason,
+        mediaType: 'zip',
+        username,
+        isDataUrl: true,
+      },
+      addedAutoSave.length ? addedAutoSave : undefined,
+    );
     return { ok: true, count: addedFiles };
   }
 
   let saved = 0;
-  for (const item of items) {
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i]!;
     try {
       const safeSub = item.subfolder
         ? item.subfolder
@@ -171,6 +217,7 @@ async function handleBatchDownload(
         reason,
         mediaType: item.kind,
         username,
+        autoSave: autoSaveItems?.[i],
       });
       saved += 1;
     } catch {
@@ -597,6 +644,9 @@ export default defineBackground(() => {
       await autoCaptureActiveSession().catch(() => null);
       await reconcileScheduledStories().catch(() => {});
       await reconcileScheduledDms().catch(() => {});
+      if (chrome.alarms) {
+        chrome.alarms.create(AUTOSAVE_ALARM_NAME, { periodInMinutes: 10 });
+      }
       await sendAnonymousHeartbeatIfDue(chrome.runtime.getManifest().version).catch(() => {});
     } catch {
       // Never let startup errors surface as uncaught rejections in the MV3 worker
@@ -609,8 +659,23 @@ export default defineBackground(() => {
     const entry = pendingDownloads.get(delta.id);
     if (!entry) return;
     if (delta.state?.current === 'interrupted') {
-      // User cancelled or download failed — discard without logging to Vault!
+      // User cancelled or download failed — discard without logging or marking auto-saved!
       pendingDownloads.delete(delta.id);
+      const interruptedUser =
+        entry.autoSave?.username || entry.autoSaveItems?.[0]?.username;
+      if (interruptedUser) {
+        const errCode = delta.error?.current || '';
+        const isUserCancel = /USER_CANCELED/i.test(errCode);
+        const hint = isUserCancel
+          ? "Save dialog canceled — pick a folder in Settings → Downloads or turn off 'Ask where to save each file' in brave://settings/downloads."
+          : 'Download interrupted — will retry.';
+        void updateAutoSaveAccountStatus(
+          interruptedUser,
+          { lastResult: 'error', lastError: hint },
+          // Avoid immediately spamming another Save As dialog when user clicked Cancel
+          isUserCancel,
+        ).then(() => notifyIgTabs({ type: 'NISTA_AUTOSAVE_UPDATED' }));
+      }
       return;
     }
     if (delta.state?.current === 'complete') {
@@ -618,36 +683,158 @@ export default defineBackground(() => {
       void (async () => {
         const [item] = await chrome.downloads.search({ id: delta.id }).catch(() => []);
         const realSize = item && item.fileSize > 0 ? item.fileSize : undefined;
+        const { autoSave, autoSaveItems, ...logEntry } = entry;
         await logDownload({
-          ...entry,
+          ...logEntry,
           id: makeId('dl'),
           fileSize: realSize,
           at: Date.now(),
         });
+        const confirmedItems: AutoSaveMetaItem[] = [];
+        if (autoSave) confirmedItems.push(autoSave);
+        if (Array.isArray(autoSaveItems)) confirmedItems.push(...autoSaveItems);
+        if (confirmedItems.length > 0) {
+          for (const asItem of confirmedItems) {
+            await markStoryAutoSaved({
+              storyId: asItem.storyId,
+              username: asItem.username,
+              mediaType: asItem.mediaType,
+              savedAt: Date.now(),
+            });
+          }
+          notifyIgTabs({ type: 'NISTA_AUTOSAVE_UPDATED' });
+        }
       })();
     }
   });
 
   chrome.idle?.setDetectionInterval?.(120);
+  const activateAutoBlur = async (reason: 'screenshare' | 'lock') => {
+    const settings = await loadSettings();
+    if (reason === 'screenshare' && settings.focus.autoBlurOnScreenShare === false) return;
+    if (reason === 'lock' && settings.focus.autoBlurOnIdleLock === false) return;
+    if (!settings.focus.panicBlur) {
+      await saveSettingsPatch({ focus: { panicBlur: true } });
+    }
+    const tabs = await chrome.tabs.query({ url: 'https://www.instagram.com/*' }).catch(() => []);
+    for (const tab of tabs) {
+      if (typeof tab.id === 'number') {
+        chrome.tabs.sendMessage(tab.id, { type: 'NISTA_AUTO_BLUR_ACTIVATED', reason }).catch(() => {});
+      }
+    }
+  };
+
+  const checkActiveTabCapture = () => {
+    try {
+      chrome.tabCapture?.getCapturedTabs?.((capturedTabs) => {
+        if (chrome.runtime.lastError || !capturedTabs) return;
+        if (capturedTabs.some((t) => t.status === 'active')) {
+          void activateAutoBlur('screenshare');
+        }
+      });
+    } catch {
+      // ignore if tabCapture unavailable in host browser
+    }
+  };
+
   chrome.idle?.onStateChanged?.addListener((newState) => {
     if (newState !== 'locked' && newState !== 'idle') return;
-    void (async () => {
-      const settings = await loadSettings();
-      if (!settings.focus.autoBlurOnIdleLock) return;
-      if (!settings.focus.panicBlur) {
-        await saveSettingsPatch({ focus: { panicBlur: true } });
-      }
-      const tabs = await chrome.tabs.query({ url: 'https://www.instagram.com/*' }).catch(() => []);
-      for (const tab of tabs) {
-        if (typeof tab.id === 'number') {
-          chrome.tabs.sendMessage(tab.id, { type: 'NISTA_AUTO_BLUR_ACTIVATED', reason: 'lock' }).catch(() => {});
-        }
-      }
-    })();
+    void activateAutoBlur('lock');
   });
 
+  chrome.tabCapture?.onStatusChanged?.addListener((info) => {
+    if (info?.status === 'active') {
+      void activateAutoBlur('screenshare');
+    }
+  });
+
+  checkActiveTabCapture();
+
+  async function trySilentFolderWrite(req: DownloadRequest): Promise<{ ok: boolean; path?: string }> {
+    try {
+      const tabs = await chrome.tabs.query({ url: 'https://www.instagram.com/*' });
+      const sorted = [...tabs].sort((a, b) => Number(Boolean(b.active)) - Number(Boolean(a.active)));
+      for (const tab of sorted) {
+        if (typeof tab.id !== 'number') continue;
+        try {
+          const res = (await chrome.tabs.sendMessage(tab.id, {
+            type: 'NISTA_WRITE_AUTOSAVE_TO_FOLDER',
+            item: {
+              url: req.url,
+              filename: req.filename,
+              category: req.category || 'Stories',
+              kind: req.mediaType === 'zip' ? 'video' : req.mediaType,
+              reason: req.reason,
+              username: req.username,
+            },
+          })) as { ok?: boolean; path?: string } | undefined;
+          if (res?.ok) {
+            if (req.autoSave) {
+              await markStoryAutoSaved({
+                storyId: req.autoSave.storyId,
+                username: req.autoSave.username,
+                mediaType: req.autoSave.mediaType,
+                savedAt: Date.now(),
+              });
+              notifyIgTabs({ type: 'NISTA_AUTOSAVE_UPDATED' });
+            }
+            return { ok: true, path: res.path };
+          }
+        } catch {
+          // Tab sleeping or not ready; try next
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return { ok: false };
+  }
+
+  const autoSaveDeps = {
+    downloadSingle: async (req: DownloadRequest) => {
+      // Prefer silent write to remembered Download Folder (bypasses Brave's Save As dialog!)
+      const silent = await trySilentFolderWrite(req);
+      if (silent.ok) return { ok: true, path: silent.path };
+      return handleSingleDownload(req);
+    },
+    downloadBatch: async (
+      items: BatchDownloadItem[],
+      category: string,
+      reason: string,
+      username: string,
+      asZip: boolean,
+      zipName: string,
+      autoSaveItems: AutoSaveMetaItem[],
+    ) => {
+      if (!asZip) {
+        let saved = 0;
+        for (let i = 0; i < items.length; i += 1) {
+          const it = items[i]!;
+          const silent = await trySilentFolderWrite({
+            url: it.url,
+            filename: it.filename,
+            category: it.subfolder ? `${category}/${it.subfolder}` : category,
+            reason,
+            mediaType: it.kind,
+            username,
+            autoSave: autoSaveItems[i],
+          });
+          if (silent.ok) saved += 1;
+        }
+        if (saved === items.length) return { ok: true, count: saved };
+      }
+      return handleBatchDownload(items, category, reason, username, asZip, zipName, autoSaveItems);
+    },
+  };
+
   chrome.alarms?.onAlarm?.addListener((alarm) => {
-    if (alarm.name.startsWith(STORY_ALARM_PREFIX)) {
+    if (alarm.name === AUTOSAVE_ALARM_NAME) {
+      void runAutoSaveCheck(autoSaveDeps)
+        .then((r) => {
+          if (r.saved > 0) notifyIgTabs({ type: 'NISTA_AUTOSAVE_UPDATED' });
+        })
+        .catch(() => {});
+    } else if (alarm.name.startsWith(STORY_ALARM_PREFIX)) {
       const id = alarm.name.slice(STORY_ALARM_PREFIX.length);
       void runScheduledStoryById(id).catch(() => {});
     } else if (alarm.name.startsWith(DM_ALARM_PREFIX)) {
@@ -667,10 +854,12 @@ export default defineBackground(() => {
 
   chrome.tabs?.onActivated?.addListener(({ tabId }) => {
     void chrome.tabs.get(tabId).then((tab) => applyToolbarPresenceForUrl(tab.url)).catch(() => {});
+    checkActiveTabCapture();
   });
   chrome.tabs?.onUpdated?.addListener((_tabId, changeInfo, tab) => {
     if (tab.active && (changeInfo.url || changeInfo.status === 'complete')) {
       void applyToolbarPresenceForUrl(changeInfo.url || tab.url).catch(() => {});
+      checkActiveTabCapture();
     }
   });
 
@@ -720,9 +909,28 @@ export default defineBackground(() => {
               msg.username,
               msg.asZip,
               msg.zipName,
+              msg.autoSaveItems,
             );
             const count = await getDownloadCount().catch(() => 0);
             sendResponse({ ...res, count });
+            return;
+          }
+          case 'NISTA_LOG_DIRECT_DOWNLOAD': {
+            const ownerUserId = await getActiveUserId().catch(() => undefined);
+            await logDownload({
+              id: makeId('dl'),
+              filename: msg.filename,
+              category: msg.category || 'Default',
+              reason: msg.reason,
+              mediaType: msg.mediaType,
+              sourceUrl: msg.sourceUrl,
+              username: msg.username,
+              fileSize: msg.fileSize,
+              ownerUserId,
+              at: Date.now(),
+            });
+            const count = await getDownloadCount().catch(() => 0);
+            sendResponse({ ok: true, count });
             return;
           }
           case 'NISTA_FETCH_DATA_URL': {
@@ -843,6 +1051,12 @@ export default defineBackground(() => {
             sendResponse({ ok: true, count: 0 });
             return;
           }
+          case 'NISTA_DELETE_DOWNLOAD_LOG_IDS': {
+            await deleteDownloadLogByIds(msg.ids || []);
+            const count = await getDownloadCount();
+            sendResponse({ ok: true, count });
+            return;
+          }
           case 'NISTA_TEMP_ALLOW_STORY_SEEN': {
             const settings = await loadSettings();
             await syncDnrRules(settings.ghost, { allowStorySeenTemporarily: true }).catch(() => false);
@@ -953,6 +1167,56 @@ export default defineBackground(() => {
             const res = await runScheduledDmById(msg.id);
             const messages = await listScheduledDms();
             sendResponse({ ok: res.ok, error: res.error, messages });
+            return;
+          }
+          case 'NISTA_SYNC_WWW_CLAIM': {
+            await saveWwwClaim(msg.claim);
+            sendResponse({ ok: true });
+            return;
+          }
+          case 'NISTA_SAVE_STORY_GQL_TEMPLATE': {
+            const prev = await getStoryGqlTemplate();
+            const isNewDoc = !prev || prev.docId !== msg.template.docId;
+            await saveStoryGqlTemplate(msg.template);
+            sendResponse({ ok: true, isNewDoc });
+            if (isNewDoc) {
+              // Immediately check all tracked accounts (followed & unfollowed) once a fresh live doc_id is learned
+              void runAutoSaveCheck(autoSaveDeps, { force: true }).then((r) => {
+                if (r.saved > 0) notifyIgTabs({ type: 'NISTA_AUTOSAVE_UPDATED' });
+              });
+            }
+            return;
+          }
+          case 'NISTA_AUTOSAVE_STATUS': {
+            const overview = await getAutoSaveOverview();
+            sendResponse({ ok: true, ...overview });
+            return;
+          }
+          case 'NISTA_AUTOSAVE_CHECK_NOW': {
+            const result = await runAutoSaveCheck(autoSaveDeps, {
+              usernames: msg.usernames,
+              force: msg.force,
+            });
+            if (result.saved > 0) notifyIgTabs({ type: 'NISTA_AUTOSAVE_UPDATED' });
+            const overview = await getAutoSaveOverview();
+            sendResponse({ ok: true, ...result, savedRecords: overview.saved });
+            return;
+          }
+          case 'NISTA_AUTOSAVE_CLEAR_HISTORY': {
+            await clearAutoSaveHistory();
+            notifyIgTabs({ type: 'NISTA_AUTOSAVE_UPDATED' });
+            sendResponse({ ok: true });
+            return;
+          }
+          case 'NISTA_AUTOSAVE_PASSIVE_STORY': {
+            const res = await handlePassiveAutoSaveStory(autoSaveDeps, {
+              storyId: msg.storyId,
+              username: msg.username,
+              url: msg.url,
+              mediaType: msg.mediaType,
+              takenAt: msg.takenAt,
+            });
+            sendResponse(res);
             return;
           }
           default:
