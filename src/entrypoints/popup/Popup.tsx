@@ -139,6 +139,8 @@ export const Popup: React.FC = () => {
       <Row label="Anonymous DMs" desc="Auto-mark read after reply" checked={settings.ghost.hideDmSeen} onToggle={() => update({ ghost: { hideDmSeen: !settings.ghost.hideDmSeen } })} />
       <Row label="Disable Typing" desc="Hide typing indicator" checked={settings.ghost.hideTypingStatus} onToggle={() => update({ ghost: { hideTypingStatus: !settings.ghost.hideTypingStatus } })} />
       <Row label="Reel Loop Guard" desc={`Alert after ${settings.loopGuard.reelThreshold} reels`} checked={settings.loopGuard.enabled} onToggle={() => update({ loopGuard: { enabled: !settings.loopGuard.enabled } })} />
+      <Row label="Hover Video Controls" desc="Seek slider, Repost, Pin & Download" checked={settings.ux.videoControlsEnabled} onToggle={() => update({ ux: { videoControlsEnabled: !settings.ux.videoControlsEnabled } })} />
+      <Row label="Show IG Sidebar" desc="Keep Instagram's native left nav visible" checked={settings.ux.showInstagramSidebar} onToggle={() => update({ ux: { showInstagramSidebar: !settings.ux.showInstagramSidebar } })} />
 
       <div style={{ display: 'flex', gap: 6, marginTop: 12 }}>
         <button
