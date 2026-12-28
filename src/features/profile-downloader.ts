@@ -12,8 +12,14 @@ export interface ProfileInfo {
   fullName?: string;
   hdProfilePicUrl?: string;
   isPrivate: boolean;
+  isVerified?: boolean;
   followedByViewer: boolean;
   mediaCount?: number;
+  followerCount?: number;
+  followingCount?: number;
+  category?: string;
+  joinedDate?: string;
+  lastActiveNote?: string;
 }
 
 export interface ProgressUpdate {
@@ -148,8 +154,12 @@ export async function resolveProfileInfo(
         profile_pic_url_hd?: string;
         profile_pic_url?: string;
         is_private?: boolean;
+        is_verified?: boolean;
         followed_by_viewer?: boolean;
+        category_name?: string;
         edge_owner_to_timeline_media?: { count?: number };
+        edge_followed_by?: { count?: number };
+        edge_follow?: { count?: number };
       };
     };
   }>(`https://www.instagram.com/api/v1/users/web_profile_info/?username=${encodeURIComponent(clean)}`, signal);
@@ -158,14 +168,32 @@ export async function resolveProfileInfo(
   if (!u?.id) {
     throw new Error(`Could not load profile info for @${clean}.`);
   }
+
+  // Optional best-effort "Date Joined" lookup via Instagram's account info endpoint
+  let joinedDate: string | undefined;
+  try {
+    const about = await igGetJson<{
+      date_joined?: string;
+      country?: string;
+    }>(`https://www.instagram.com/api/v1/users/${encodeURIComponent(String(u.id))}/about/`, signal);
+    if (about?.date_joined) joinedDate = about.date_joined;
+  } catch {
+    // Endpoint is optional / restricted on some accounts
+  }
+
   return {
     userId: String(u.id),
     username: u.username || clean,
     fullName: u.full_name,
     hdProfilePicUrl: u.profile_pic_url_hd || u.profile_pic_url,
     isPrivate: Boolean(u.is_private),
+    isVerified: Boolean(u.is_verified),
     followedByViewer: Boolean(u.followed_by_viewer),
     mediaCount: u.edge_owner_to_timeline_media?.count,
+    followerCount: u.edge_followed_by?.count,
+    followingCount: u.edge_follow?.count,
+    category: u.category_name || undefined,
+    joinedDate,
   };
 }
 
