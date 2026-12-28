@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { formatCompactDate } from '../src/shared/format.ts';
+import { buildStructuredPath, formatCompactDate, formatTimestampForFile } from '../src/shared/format.ts';
 import { countActiveFeatures, DEFAULT_SETTINGS, mergeSettings } from '../src/shared/constants.ts';
 import type { NistaSettings } from '../src/shared/types.ts';
 
@@ -103,5 +103,24 @@ describe('Settings defaults & migration (shared/constants.ts)', () => {
     assert.equal(dark.focus.theme, 'coral-dark');
     assert.equal(light.ux.showInstagramSidebar, false);
     assert.equal(dark.ux.videoControlsEnabled, true);
+  });
+});
+
+describe('buildStructuredPath & formatTimestampForFile (shared/format.ts)', () => {
+  it('organizes Stories, AutoSaved, Highlights, Carousels, Reels, Profiles, and Pinned under <Kind>/@<username>', () => {
+    assert.equal(buildStructuredPath('Stories', '@alice'), 'Stories/@alice');
+    assert.equal(buildStructuredPath('Stories', 'alice', 'AutoSaved'), 'Stories/@alice/AutoSaved');
+    assert.equal(buildStructuredPath('Highlights', 'bob', 'Trip 2026'), 'Highlights/@bob/Trip 2026');
+    assert.equal(buildStructuredPath('Posts', 'alice', 'Single'), 'Posts/@alice/Single');
+    assert.equal(buildStructuredPath('Posts', 'alice', 'Carousels/2026-12-28_ABC'), 'Posts/@alice/Carousels/2026-12-28_ABC');
+    assert.equal(buildStructuredPath('Reels', 'alice'), 'Reels/@alice');
+    assert.equal(buildStructuredPath('Profiles', 'alice'), 'Profiles/@alice');
+    assert.equal(buildStructuredPath('Pinned', 'alice'), 'Pinned/@alice');
+  });
+
+  it('formats filesystem-safe local timestamps without colons', () => {
+    const ts = formatTimestampForFile(new Date(2026, 11, 28, 20, 34, 5).getTime());
+    assert.equal(ts, '2026-12-28_20-34-05');
+    assert.ok(!ts.includes(':'));
   });
 });
