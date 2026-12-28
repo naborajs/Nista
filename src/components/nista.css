@@ -95,6 +95,131 @@ textarea {
   transition: none !important;
 }
 
+/* Hover-expandable big-icon rail matching Instagram's native hover animation */
+.nista-sidebar.hover-rail {
+  width: 64px !important;
+  overflow: hidden;
+  transition: width 0.22s cubic-bezier(0.22, 1, 0.36, 1), background 0.22s ease, box-shadow 0.22s ease;
+}
+
+.nista-sidebar.hover-rail:hover {
+  width: 228px !important;
+  box-shadow: 12px 0 40px rgba(0, 0, 0, 0.48);
+}
+
+.nista-sidebar.hover-rail .nista-label-text {
+  opacity: 0;
+  transform: translateX(-6px);
+  pointer-events: none;
+  white-space: nowrap;
+  transition: opacity 0.14s ease, transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nista-sidebar.hover-rail:hover .nista-label-text {
+  opacity: 1;
+  transform: translateX(0);
+}
+
+/* Terminal-clean ? hover tooltip inside Settings */
+.nista-help-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+}
+
+.nista-help-btn {
+  width: 15px;
+  height: 15px;
+  border-radius: 3px;
+  border: 1px solid var(--n-border-strong);
+  background: transparent;
+  color: var(--n-muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: help;
+  padding: 0;
+  transition: color 0.12s ease, border-color 0.12s ease;
+}
+
+.nista-help-wrap:hover .nista-help-btn,
+.nista-help-btn:focus-visible {
+  color: var(--n-text);
+  border-color: var(--n-text);
+}
+
+.nista-help-tip {
+  position: absolute;
+  left: 22px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 250px;
+  padding: 8px 10px;
+  border-radius: 4px;
+  border: 1px solid var(--n-border-strong);
+  background: var(--n-bg-elev);
+  color: var(--n-text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 10.5px;
+  line-height: 1.45;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+  z-index: 2147483647;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+}
+
+.nista-help-wrap:hover .nista-help-tip,
+.nista-help-wrap:focus-within .nista-help-tip {
+  opacity: 1;
+}
+
+.nista-terminal-modal {
+  border-radius: 4px !important;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace !important;
+}
+
+.nista-terminal-modal .nista-btn,
+.nista-terminal-modal .nista-card,
+.nista-terminal-modal .nista-input,
+.nista-terminal-modal .nista-nav-item,
+.nista-terminal-modal .nista-badge,
+.nista-terminal-modal .nista-theme-swatch {
+  border-radius: 4px !important;
+}
+
+.nista-terminal-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.nista-stat-box {
+  border: 1px solid var(--n-border);
+  background: var(--n-bg-elev);
+  border-radius: 4px;
+  padding: 7px 9px;
+}
+
+.nista-stat-k {
+  font-size: 9.5px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--n-muted);
+}
+
+.nista-stat-v {
+  font-size: 12.5px;
+  font-weight: 700;
+  margin-top: 2px;
+  font-variant-numeric: tabular-nums;
+}
+
 .nista-resize-edge {
   position: absolute;
   top: 0;
