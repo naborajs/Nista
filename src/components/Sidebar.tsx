@@ -55,11 +55,13 @@ interface Props {
   onNavigate: (path: string) => void;
 }
 
-const THEME_CYCLE: NistaTheme[] = ['royal-dark', 'royal-black', 'cream-white'];
+const THEME_CYCLE: NistaTheme[] = ['royal-dark', 'royal-black', 'cream-white', 'coral-light', 'coral-dark'];
 const THEME_LABEL: Record<NistaTheme, string> = {
   'royal-dark': 'Royal Dark',
   'royal-black': 'Royal Black',
   'cream-white': 'Cream White',
+  'coral-light': 'Coral Light',
+  'coral-dark': 'Coral Dark',
 };
 
 function triggerIgSidebarControl(label: 'Search' | 'Notifications', fallbackPath?: string): void {
@@ -301,11 +303,11 @@ export const Sidebar: React.FC<Props> = ({
 
               <button
                 type="button"
-                className={`nista-icon-pill ${theme === 'cream-white' ? 'active' : ''}`}
+                className={`nista-icon-pill ${theme === 'cream-white' || theme === 'coral-light' ? 'active' : ''}`}
                 onClick={cycleTheme}
                 title={`Theme: ${THEME_LABEL[theme]} (click to cycle)`}
               >
-                {theme === 'cream-white' ? <Sun size={14} /> : <Moon size={14} />}
+                {theme === 'cream-white' || theme === 'coral-light' ? <Sun size={14} /> : <Moon size={14} />}
               </button>
 
               <button
