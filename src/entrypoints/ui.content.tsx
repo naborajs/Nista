@@ -5,6 +5,7 @@ import shadowCss from '../components/nista.css?inline';
 import { DownloadMenu } from '../components/DownloadMenu';
 import { DiagnosticsPanel } from '../components/DiagnosticsPanel';
 import { Lightbox, type LightboxPayload } from '../components/Lightbox';
+import { ProfileDownloadModal } from '../components/ProfileDownloadModal';
 import { SettingsPanel } from '../components/SettingsPanel';
 import { Sidebar } from '../components/Sidebar';
 import { StoryStudioModal } from '../components/StoryStudioModal';
@@ -29,6 +30,10 @@ import {
 } from '../features/media-actions';
 import { ReelLoopGuard } from '../features/reel-loop-guard';
 import { attachReelsControls } from '../features/reels-controls';
+import {
+  checkAutoSaveStoriesForUsers,
+  maybeAutoSavePassiveStory,
+} from '../features/profile-downloader';
 import { emitIsoToMain, onMainToIso } from '../shared/bridge';
 import { createEmptyGhostStats, DEFAULT_SETTINGS, PROFILES_STORAGE_KEY, SETTINGS_STORAGE_KEY } from '../shared/constants';
 import type {
@@ -105,6 +110,7 @@ const NistaApp: React.FC = () => {
 
   const [vaultOpen, setVaultOpen] = useState<VaultTab | null>(null);
   const [storyStudioOpen, setStoryStudioOpen] = useState(false);
+  const [profileDlUser, setProfileDlUser] = useState<string | null>(null);
   const [diagOpen, setDiagOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [lightbox, setLightbox] = useState<LightboxPayload | null>(null);
@@ -353,6 +359,13 @@ const NistaApp: React.FC = () => {
         }
         case 'media_meta': {
           void upsertMediaMetaBatch(payload.items);
+          for (const item of payload.items) {
+            if (item.isStory && item.username) {
+              void maybeAutoSavePassiveStory(item, settingsRef.current.downloads).then((saved) => {
+                if (saved) showToast(`Auto-saved @${item.username}'s story.`);
+              });
+            }
+          }
           break;
         }
         case 'story_seen_attempt': {
@@ -471,7 +484,23 @@ const NistaApp: React.FC = () => {
       onOpenStoryStudio: () => {
         setStoryStudioOpen(true);
       },
+      onOpenProfileDownload: (username) => {
+        setProfileDlUser(username);
+      },
     };
+
+    // Gentle periodic auto-save stories check (30m cooldown per tracked account)
+    const autoStoryTimer = window.setTimeout(() => {
+      void checkAutoSaveStoriesForUsers(settingsRef.current.downloads, {
+        onUpdateLastChecked: (nextMap) => {
+          void updateSettings({ downloads: { autoSaveLastChecked: nextMap } });
+        },
+      }).then((res) => {
+        if (res.saved > 0) {
+          showToast(`Auto-saved ${res.saved} new stor${res.saved === 1 ? 'y' : 'ies'}.`);
+        }
+      });
+    }, 5500);
 
     const stopHoverCtrl = attachHoverControls(() => settingsRef.current, callbacks);
 
@@ -519,6 +548,7 @@ const NistaApp: React.FC = () => {
       guard.stop();
       stopReelsCtrl();
       stopHoverCtrl();
+      window.clearTimeout(autoStoryTimer);
       window.clearInterval(domInterval);
       window.removeEventListener('keydown', onKeyDown);
     };
@@ -584,6 +614,28 @@ const NistaApp: React.FC = () => {
 
       {storyStudioOpen && (
         <StoryStudioModal onClose={() => setStoryStudioOpen(false)} onToast={showToast} />
+      )}
+
+      {profileDlUser && (
+        <ProfileDownloadModal
+          username={profileDlUser}
+          downloadSettings={settings.downloads}
+          onToggleAutoSaveUser={(user, enabled) => {
+            const norm = user.toLowerCase();
+            const cur = settingsRef.current.downloads.autoSaveStoryUsers;
+            const next = enabled
+              ? Array.from(new Set([...cur, norm]))
+              : cur.filter((u) => u !== norm);
+            void updateSettings({ downloads: { autoSaveStoryUsers: next } });
+            showToast(
+              enabled
+                ? `Auto-saving new stories from @${norm}.`
+                : `Stopped auto-saving stories from @${norm}.`,
+            );
+          }}
+          onClose={() => setProfileDlUser(null)}
+          onToast={showToast}
+        />
       )}
 
       {vaultOpen && (
