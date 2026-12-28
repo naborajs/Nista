@@ -40,7 +40,13 @@ function buildDownloadPath(filename: string, category?: string): string {
   const ext = extMatch?.[1];
   const baseName = extMatch ? sanitizeFilename(filename.slice(0, -extMatch[0].length)) : cleanFile;
   const finalName = ext ? `${baseName}.${ext.toLowerCase()}` : cleanFile;
-  const folder = category ? sanitizeFolderName(category) : '';
+  const folder = category
+    ? category
+        .split('/')
+        .map((seg) => sanitizeFolderName(seg))
+        .filter(Boolean)
+        .join('/')
+    : '';
   return folder ? `Nista/${folder}/${finalName}` : `Nista/${finalName}`;
 }
 
@@ -81,7 +87,15 @@ async function handleBatchDownload(
       const resp = await fetch(item.url, { credentials: 'omit' });
       if (!resp.ok) continue;
       const buf = await resp.arrayBuffer();
-      zip.file(item.filename, buf);
+      const safeSub = item.subfolder
+        ? item.subfolder
+            .split('/')
+            .map((seg) => sanitizeFolderName(seg))
+            .filter(Boolean)
+            .join('/')
+        : '';
+      const entryPath = safeSub ? `${safeSub}/${item.filename}` : item.filename;
+      zip.file(entryPath, buf);
     }
     const zipBlob = await zip.generateAsync({ type: 'blob' });
     const dataUrl = await blobToDataUrl(zipBlob);
@@ -101,10 +115,22 @@ async function handleBatchDownload(
   let saved = 0;
   for (const item of items) {
     try {
+      const safeSub = item.subfolder
+        ? item.subfolder
+            .split('/')
+            .map((seg) => sanitizeFolderName(seg))
+            .filter(Boolean)
+            .join('/')
+        : '';
+      const itemCategory = safeSub
+        ? category
+          ? `${category}/${safeSub}`
+          : safeSub
+        : category;
       await handleSingleDownload({
         url: item.url,
         filename: item.filename,
-        category,
+        category: itemCategory,
         reason,
         mediaType: item.kind,
         username,
