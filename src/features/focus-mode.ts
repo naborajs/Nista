@@ -51,6 +51,62 @@ export function buildPageStylesCss(
         border-color: rgba(255, 255, 255, 0.08) !important;
       }
     `);
+  } else if (theme === 'coral-light') {
+    document.documentElement.style.colorScheme = 'light';
+    rules.push(`
+      html, body, main, div[role="main"], nav, header, article, section {
+        --ig-primary-background: 252, 252, 252 !important;
+        --ig-secondary-background: 249, 251, 251 !important;
+        --ig-elevated-background: 255, 255, 255 !important;
+        --ig-elevated-highlight-background: 231, 244, 244 !important;
+        --ig-banner-background: 252, 252, 252 !important;
+        --ig-highlight-background: 255, 238, 241 !important;
+        --ig-primary-text: 42, 55, 58 !important;
+        --ig-secondary-text: 66, 86, 89 !important;
+        --ig-primary-icon: 42, 55, 58 !important;
+        --ig-separator: 208, 225, 227 !important;
+        --ig-stroke: 208, 225, 227 !important;
+      }
+      html, body, main, div[role="main"], section, nav, [style*="rgb(0, 0, 0)"], [style*="rgb(12, 16, 20)"], [style*="rgb(18, 18, 18)"] {
+        background-color: #fcfcfc !important;
+        color: #2a373a !important;
+      }
+      article {
+        background-color: #ffffff !important;
+        border-color: #d0e1e3 !important;
+      }
+      body svg:not([fill="#ff3040"]):not([fill="rgb(255, 48, 64)"]) {
+        color: #2a373a !important;
+      }
+      .nista-inline-btn { color: #2a373a !important; }
+      .nista-inline-btn:hover { background: #ffeef1 !important; color: #ff4f64 !important; }
+      .nista-exact-date { color: #697d80 !important; }
+      .nista-exact-date:hover, .nista-exact-date.copied { color: #ff4f64 !important; }
+    `);
+  } else if (theme === 'coral-dark') {
+    document.documentElement.style.colorScheme = 'dark';
+    rules.push(`
+      html, body, main, div[role="main"], nav, header, article, section {
+        --ig-primary-background: 15, 17, 17 !important;
+        --ig-secondary-background: 27, 29, 29 !important;
+        --ig-elevated-background: 27, 29, 29 !important;
+        --ig-elevated-highlight-background: 43, 45, 45 !important;
+        --ig-banner-background: 15, 17, 17 !important;
+        --ig-highlight-background: 27, 29, 29 !important;
+        --ig-primary-text: 252, 252, 252 !important;
+        --ig-secondary-text: 186, 186, 186 !important;
+        --ig-separator: 43, 45, 45 !important;
+        --ig-stroke: 43, 45, 45 !important;
+      }
+      html, body, main, div[role="main"], [style*="rgb(255, 255, 255)"] {
+        background-color: #0f1111 !important;
+        color: #fcfcfc !important;
+      }
+      article {
+        background-color: #0f1111 !important;
+        border-color: #2b2d2d !important;
+      }
+    `);
   } else if (theme === 'cream-white') {
     rules.push(`
       html, body, main, div[role="main"], nav, header, article, section {
