@@ -11,7 +11,12 @@ export function enhanceExactDates(ux: UxSettings): void {
     const ms = Date.parse(dt);
     if (Number.isNaN(ms)) continue;
 
-    const existing = el.parentElement?.querySelector('.nista-exact-date') as HTMLElement | null;
+    const nextEl = el.nextElementSibling as HTMLElement | null;
+    const existing =
+      nextEl?.classList.contains('nista-exact-date')
+        ? nextEl
+        : (el.parentElement?.querySelector(':scope > .nista-exact-date') as HTMLElement | null);
+
     if (!ux.exactDatesEnabled) {
       existing?.remove();
       el.removeAttribute(PROCESSED_ATTR);
@@ -49,11 +54,10 @@ export function enhanceExactDates(ux: UxSettings): void {
         navigator.clipboard
           .writeText(val)
           .then(() => {
-            const prev = span.textContent;
             span.textContent = 'Copied';
             span.classList.add('copied');
             window.setTimeout(() => {
-              span.textContent = prev || val;
+              span.textContent = span.dataset.copyValue || val;
               span.classList.remove('copied');
             }, 950);
           })
