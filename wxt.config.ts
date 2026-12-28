@@ -17,6 +17,7 @@ export default defineConfig({
       'downloads',
       'alarms',
       'idle',
+      'tabCapture',
     ],
     host_permissions: [
       'https://www.instagram.com/*',
