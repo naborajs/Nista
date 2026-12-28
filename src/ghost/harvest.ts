@@ -352,7 +352,13 @@ export function harvestJsonPayload(url: string, jsonText: string): void {
     const seenKeys = new Set<string>();
     const seenDmIds = new Set<string>();
 
-    const queue: Array<{ node: unknown; threadId?: string; depth: number }> = [
+    const queue: Array<{
+      node: unknown;
+      threadId?: string;
+      reelUser?: { username?: string; userId?: string };
+      inStoryReel?: boolean;
+      depth: number;
+    }> = [
       { node: root, depth: 0 },
     ];
     let qi = 0;
@@ -366,7 +372,13 @@ export function harvestJsonPayload(url: string, jsonText: string): void {
       if (Array.isArray(current.node)) {
         for (const item of current.node) {
           if (item && typeof item === 'object') {
-            queue.push({ node: item, threadId: current.threadId, depth: current.depth + 1 });
+            queue.push({
+              node: item,
+              threadId: current.threadId,
+              reelUser: current.reelUser,
+              inStoryReel: current.inStoryReel,
+              depth: current.depth + 1,
+            });
           }
         }
         continue;
@@ -501,9 +513,38 @@ export function harvestJsonPayload(url: string, jsonText: string): void {
         }
       }
 
+      // Track parent reel owner context (IG omits item.user inside reels_media/tray items[])
+      const recUser = asRecord(rec.user) || asRecord(rec.owner);
+      const isHighlightReel =
+        (typeof rec.id === 'string' && rec.id.startsWith('highlight:')) ||
+        rec.reel_type === 'highlight_reel';
+      const isUserStoryContainer =
+        !isHighlightReel &&
+        Array.isArray(rec.items) &&
+        (rec.reel_type === 'user_reel' ||
+          rec.can_reply !== undefined ||
+          rec.latest_reel_media !== undefined ||
+          rec.expiring_at !== undefined ||
+          /reels_media|reels_tray|\/story\//i.test(url));
+      const nextInStoryReel = current.inStoryReel || isUserStoryContainer;
+      const nextReelUser =
+        recUser && (asString(recUser.username) || recUser.pk || recUser.id) && Array.isArray(rec.items)
+          ? {
+              username: asString(recUser.username) || current.reelUser?.username,
+              userId:
+                asString(recUser.pk) ||
+                (typeof recUser.pk === 'number' ? String(recUser.pk) : undefined) ||
+                asString(recUser.id) ||
+                current.reelUser?.userId,
+            }
+          : current.reelUser;
+
       // Parse media metadata (posts, reels, carousels, stories)
       const media = parseMediaNode(rec);
       if (media && !seenKeys.has(media.key)) {
+        if (nextInStoryReel && !isHighlightReel) media.isStory = true;
+        if (!media.username && nextReelUser?.username) media.username = nextReelUser.username;
+        if (!media.userId && nextReelUser?.userId) media.userId = nextReelUser.userId;
         seenKeys.add(media.key);
         mediaBatch.push(media);
         if (media.isStory && media.username) {
@@ -528,7 +569,13 @@ export function harvestJsonPayload(url: string, jsonText: string): void {
 
       for (const val of Object.values(rec)) {
         if (val && typeof val === 'object') {
-          queue.push({ node: val, threadId, depth: current.depth + 1 });
+          queue.push({
+            node: val,
+            threadId,
+            reelUser: nextReelUser,
+            inStoryReel: nextInStoryReel,
+            depth: current.depth + 1,
+          });
         }
       }
     }
