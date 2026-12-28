@@ -8,6 +8,7 @@ import {
   Compass,
   Download,
   Eye,
+  EyeOff,
   Film,
   Ghost,
   Heart,
@@ -590,6 +591,23 @@ export const Sidebar: React.FC<Props> = ({
 
         {/* Bottom-pinned quick controls: always accessible without scrolling */}
         <div className="nista-rail-footer">
+          <button
+            type="button"
+            className={`nista-nav-item ${settings.focus.panicBlur ? 'active' : ''}`}
+            onClick={() => onUpdate({ focus: { panicBlur: !settings.focus.panicBlur } })}
+            title={
+              settings.focus.panicBlur
+                ? 'Blur Mode ON (Alt+Shift+B) — click to turn off'
+                : 'Blur Mode OFF (Alt+Shift+B) — click to blur everything'
+            }
+          >
+            <span className="nista-rail-icon">
+              {settings.focus.panicBlur ? <EyeOff size={collapsed ? 20 : 16} /> : <Eye size={collapsed ? 20 : 16} />}
+            </span>
+            <span className={collapsed ? 'nista-label-text' : undefined}>
+              {settings.focus.panicBlur ? 'Blur ON' : 'Blur Mode'}
+            </span>
+          </button>
           {collapsed && (
             <>
               <button

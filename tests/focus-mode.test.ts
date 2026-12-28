@@ -14,7 +14,7 @@ function makeUx(overrides: Partial<UxSettings> = {}): UxSettings {
 
 describe('buildPageStylesCss — Chat-safe Panic Blur & IG sidebar visibility', () => {
   it('blurs feed, reel, story, and profile media on non-DM routes while protecting DM-safe elements', () => {
-    const focus = makeFocus({ panicBlur: true });
+    const focus = makeFocus({ panicBlur: true, panicBlurChats: false });
     const ux = makeUx();
 
     for (const pathname of ['/', '/reels/', '/stories/alice/123/', '/alice/']) {
@@ -39,7 +39,7 @@ describe('buildPageStylesCss — Chat-safe Panic Blur & IG sidebar visibility', 
   });
 
   it('never blurs DM thread lists or open chats on /direct routes', () => {
-    const focus = makeFocus({ panicBlur: true });
+    const focus = makeFocus({ panicBlur: true, panicBlurChats: false });
     const ux = makeUx();
 
     for (const pathname of ['/direct/inbox/', '/direct/t/340282366841710/']) {
@@ -96,9 +96,12 @@ describe('buildPageStylesCss — Chat-safe Panic Blur & IG sidebar visibility', 
       'coral-dark',
     ];
     for (const theme of themes) {
-      const dmCss = buildPageStylesCss(makeFocus({ theme, panicBlur: true }), makeUx(), '/direct/t/12345/');
+      const dmCss = buildPageStylesCss(makeFocus({ theme, panicBlur: true, panicBlurChats: false }), makeUx(), '/direct/t/12345/');
       assert.doesNotMatch(dmCss, /(?:^|[^-])filter:\s*blur\(/i, `DM route must not blur on ${theme}`);
       assert.match(dmCss, /\[data-nista-dm-safe="1"\][\s\S]*filter:\s*none\s*!important/);
+
+      const blurAllCss = buildPageStylesCss(makeFocus({ theme, panicBlur: true, panicBlurChats: true, blurDensity: 18 }), makeUx(), '/direct/t/12345/');
+      assert.match(blurAllCss, /filter:\s*blur\(18px\)\s*!important/, `Default Blur Mode must blur DMs at chosen density on ${theme}`);
 
       const feedCss = buildPageStylesCss(
         makeFocus({ theme, panicBlur: true }),

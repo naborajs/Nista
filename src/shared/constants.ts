@@ -51,6 +51,10 @@ export const DEFAULT_SETTINGS: NistaSettings = {
     oledDark: false,
     theme: 'royal-dark',
     panicBlur: false,
+    panicBlurChats: true,
+    blurDensity: 10,
+    autoBlurOnScreenshot: true,
+    autoBlurOnIdleLock: true,
   },
   downloads: {
     defaultCategory: 'Research',

@@ -117,6 +117,7 @@ const NistaApp: React.FC = () => {
   const [storyStudioOpen, setStoryStudioOpen] = useState(false);
   const [profileDlUser, setProfileDlUser] = useState<string | null>(null);
   const [scheduleDm, setScheduleDm] = useState<{ threadId: string; recipientName?: string } | null>(null);
+  const [autoBlurReason, setAutoBlurReason] = useState<'screenshot' | 'lock' | null>(null);
   const [diagOpen, setDiagOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [lightbox, setLightbox] = useState<LightboxPayload | null>(null);
@@ -305,9 +306,12 @@ const NistaApp: React.FC = () => {
     };
     chrome.storage.onChanged.addListener(onStorage);
 
-    const onRuntimeMessage = (msg: { type?: string }) => {
+    const onRuntimeMessage = (msg: { type?: string; reason?: 'screenshot' | 'lock' }) => {
       if (msg?.type === 'NISTA_OPEN_SETTINGS_MODAL') {
         setSettingsOpen(true);
+      } else if (msg?.type === 'NISTA_AUTO_BLUR_ACTIVATED') {
+        setAutoBlurReason(msg.reason || 'lock');
+        showToast('Blur Mode auto-enabled for privacy.');
       }
     };
     chrome.runtime.onMessage.addListener(onRuntimeMessage);
@@ -636,7 +640,24 @@ const NistaApp: React.FC = () => {
         e.preventDefault();
         const nextBlur = !settingsRef.current.focus.panicBlur;
         void updateSettings({ focus: { panicBlur: nextBlur } });
-        showToast(nextBlur ? 'Panic Blur ON' : 'Panic Blur OFF');
+        if (!nextBlur) setAutoBlurReason(null);
+        showToast(nextBlur ? 'Blur Mode ON' : 'Blur Mode OFF');
+        return;
+      }
+      // Auto-Blur on Screenshot shortcuts even if Blur Mode wasn't on before
+      const isPrintScreen = e.key === 'PrintScreen' || e.code === 'PrintScreen';
+      const isSnipWin = e.metaKey && e.shiftKey && e.key.toLowerCase() === 's';
+      const isSnipCtrl = e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 's';
+      const isMacShot = e.metaKey && e.shiftKey && ['3', '4', '5'].includes(e.key);
+      if (
+        settingsRef.current.focus.autoBlurOnScreenshot !== false &&
+        (isPrintScreen || isSnipWin || isSnipCtrl || isMacShot)
+      ) {
+        if (!settingsRef.current.focus.panicBlur) {
+          void updateSettings({ focus: { panicBlur: true } });
+        }
+        setAutoBlurReason('screenshot');
+        showToast('Screenshot detected — Blur Mode ON.');
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -883,6 +904,81 @@ const NistaApp: React.FC = () => {
               Back to Work
             </button>
           </div>
+        </div>
+      )}
+
+      {settings.focus.panicBlur && (
+        <div
+          style={{
+            position: 'fixed',
+            top: 14,
+            right: 18,
+            zIndex: 2147483645,
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 6,
+            padding: '5px 6px 5px 12px',
+            borderRadius: 999,
+            background: 'rgba(18, 18, 22, 0.88)',
+            color: '#fafafa',
+            border: '1px solid rgba(255, 255, 255, 0.16)',
+            backdropFilter: 'blur(12px)',
+            boxShadow: '0 8px 24px rgba(0, 0, 0, 0.35)',
+            fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+            fontSize: 12,
+            fontWeight: 600,
+          }}
+        >
+          <span style={{ whiteSpace: 'nowrap' }}>
+            {autoBlurReason === 'screenshot'
+              ? 'Screenshot blur ON'
+              : autoBlurReason === 'lock'
+                ? 'Lock blur ON'
+                : 'Blur ON'}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              void updateSettings({ focus: { panicBlur: false } });
+              setAutoBlurReason(null);
+              showToast('Blur Mode OFF');
+            }}
+            style={{
+              height: 24,
+              padding: '0 10px',
+              borderRadius: 999,
+              border: 'none',
+              background: '#ff4f64',
+              color: '#ffffff',
+              fontSize: 11.5,
+              fontWeight: 600,
+              cursor: 'pointer',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            Turn off blur mode
+          </button>
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(true)}
+            title="Blur settings"
+            aria-label="Blur settings"
+            style={{
+              width: 24,
+              height: 24,
+              borderRadius: '50%',
+              border: 'none',
+              background: 'rgba(255, 255, 255, 0.14)',
+              color: '#ffffff',
+              fontSize: 12,
+              cursor: 'pointer',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+          >
+            ⚙
+          </button>
         </div>
       )}
 

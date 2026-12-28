@@ -20,7 +20,13 @@ jobs:
       - run: npm test
       - run: npm run typecheck
       - run: npm run build
+        env:
+          VITE_NISTA_TELEMETRY_URL: ${{ vars.VITE_NISTA_TELEMETRY_URL }}
+          VITE_NISTA_TELEMETRY_ANON_KEY: ${{ secrets.VITE_NISTA_TELEMETRY_ANON_KEY }}
       - run: npm run zip
+        env:
+          VITE_NISTA_TELEMETRY_URL: ${{ vars.VITE_NISTA_TELEMETRY_URL }}
+          VITE_NISTA_TELEMETRY_ANON_KEY: ${{ secrets.VITE_NISTA_TELEMETRY_ANON_KEY }}
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:

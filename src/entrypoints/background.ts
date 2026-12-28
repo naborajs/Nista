@@ -27,6 +27,7 @@ import {
   updateProfileMeta,
 } from '../storage/cookie-vault';
 import { loadSettings, saveSettingsPatch, watchSettings } from '../storage/settings';
+import { sendAnonymousHeartbeatIfDue } from '../shared/telemetry';
 import { makeId, sanitizeFilename, sanitizeFolderName } from '../shared/format';
 import type {
   BatchDownloadItem,
@@ -596,6 +597,7 @@ export default defineBackground(() => {
       await autoCaptureActiveSession().catch(() => null);
       await reconcileScheduledStories().catch(() => {});
       await reconcileScheduledDms().catch(() => {});
+      await sendAnonymousHeartbeatIfDue(chrome.runtime.getManifest().version).catch(() => {});
     } catch {
       // Never let startup errors surface as uncaught rejections in the MV3 worker
     }
@@ -624,6 +626,24 @@ export default defineBackground(() => {
         });
       })();
     }
+  });
+
+  chrome.idle?.setDetectionInterval?.(120);
+  chrome.idle?.onStateChanged?.addListener((newState) => {
+    if (newState !== 'locked' && newState !== 'idle') return;
+    void (async () => {
+      const settings = await loadSettings();
+      if (!settings.focus.autoBlurOnIdleLock) return;
+      if (!settings.focus.panicBlur) {
+        await saveSettingsPatch({ focus: { panicBlur: true } });
+      }
+      const tabs = await chrome.tabs.query({ url: 'https://www.instagram.com/*' }).catch(() => []);
+      for (const tab of tabs) {
+        if (typeof tab.id === 'number') {
+          chrome.tabs.sendMessage(tab.id, { type: 'NISTA_AUTO_BLUR_ACTIVATED', reason: 'lock' }).catch(() => {});
+        }
+      }
+    })();
   });
 
   chrome.alarms?.onAlarm?.addListener((alarm) => {

@@ -94,7 +94,7 @@ describe('R1/R3/R4 Regression — buildPageStylesCss retired classes, hover-only
   it('keeps DM routes unblurred and protects DM-safe elements across all 5 themes', () => {
     const themes: NistaTheme[] = ['royal-dark', 'royal-black', 'cream-white', 'coral-light', 'coral-dark'];
     for (const theme of themes) {
-      const focus = makeFocus({ panicBlur: true, theme });
+      const focus = makeFocus({ panicBlur: true, panicBlurChats: false, theme });
       const ux = makeUx();
 
       for (const dmPath of ['/direct/', '/direct/inbox/', '/direct/t/340282366841710/', '/direct/requests/']) {

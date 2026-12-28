@@ -10,18 +10,18 @@
 
 <p>
   <a href="https://github.com/naborajs/Nista/releases/latest"><img src="https://img.shields.io/github/v/release/naborajs/Nista?style=flat-square&color=ff4f64&label=release" alt="Latest Release" /></a>
+  <a href="https://github.com/naborajs/Nista/releases"><img src="https://img.shields.io/github/downloads/naborajs/Nista/total?style=flat-square&color=10b981&label=downloads" alt="Total Downloads" /></a>
   <a href="https://github.com/naborajs/Nista/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/naborajs/Nista/ci.yml?branch=main&style=flat-square&label=CI" alt="CI Status" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/naborajs/Nista?style=flat-square&color=2a373a" alt="MIT License" /></a>
   <a href="https://github.com/naborajs/Nista/stargazers"><img src="https://img.shields.io/github/stars/naborajs/Nista?style=flat-square&color=111113" alt="GitHub Stars" /></a>
   <img src="https://img.shields.io/badge/Manifest-V3-0095f6?style=flat-square" alt="Manifest V3" />
-  <img src="https://img.shields.io/badge/Stack-WXT%20%7C%20React%2019%20%7C%20TypeScript-18181b?style=flat-square" alt="Tech Stack" />
 </p>
 
 <p>
-  <a href="#quick-install-chrome--brave--edge">Install Guide</a> ·
+  <a href="https://github.com/naborajs/Nista/releases/latest"><strong>⬇ Direct Download (v1.0.0 .zip)</strong></a> ·
+  <a href="#quick-install-chrome--brave--edge">30-Second Setup</a> ·
   <a href="#features">Features</a> ·
-  <a href="#ghost-mode-architecture">Ghost Mode</a> ·
-  <a href="#development">Development</a> ·
+  <a href="#blur-mode--screen-share-privacy">Blur Mode</a> ·
   <a href="#privacy--permissions">Privacy</a> ·
   <a href="#faq">FAQ</a>
 </p>
@@ -123,6 +123,14 @@ Then load **`.output/chrome-mv3`** via **Developer mode → Load unpacked**.
 - **5 Built-In Themes** — **Royal Dark**, **Royal Black (AMOLED `#000000`)**, **Cream White**, **Coral Light**, and **Coral Dark**, plus toolbar popup presets (**Basic** / **Recommended** / **Advanced**) and auto-dimmed toolbar icon outside Instagram.
 - **Focus & Extras** — **Reel Loop Guard** (configurable threshold), chat-safe **Panic Blur (`Alt + Shift + B`)**, compact click-to-copy dates (no year), quick-reply snippets, and private contact notes.
 
+### Blur Mode & Screen-Share Privacy
+
+- **One-click sidebar toggle** — pinned at the bottom of the left rail (`Blur Mode` / `Blur ON`) and accessible via **`Alt + Shift + B`**.
+- **Blurs chats & search names by default** — hides DM thread lists, open conversations, and Search results; hovering over any single item temporarily lifts blur *only* on that item. Toggle **Blur Chats & Search Names** off anytime if you want DMs readable while media stays blurred.
+- **Adjustable Blur Density** — smooth slider from `4px` (light) to `30px` (heavy).
+- **Auto-Blur on Screenshot** — pressing `PrintScreen`, `Win + Shift + S`, `Ctrl + Shift + S`, or `Cmd + Shift + 3/4/5` automatically enables Blur Mode even if it was off before, and shows a floating **`Turn off blur mode`** button + **`⚙`** gear shortcut.
+- **Auto-Blur on Screensaver / OS Lock** — uses `chrome.idle` to automatically blur Instagram when your screen locks or goes idle, so it opens safely blurred when you return.
+
 ---
 
 ## Ghost Mode Architecture
@@ -163,7 +171,13 @@ Read our full [Privacy Policy](PRIVACY.md) and [Security Policy](SECURITY.md).
 | `declarativeNetRequest` | Session-level network Ghost Mode rules |
 | `downloads` | Saving media/ZIPs locally and logging only confirmed completed files |
 | `alarms` | Persistent local scheduling for Stories and `/schedule` DMs |
+| `idle` | Optional auto-blur when your OS screensaver/lock triggers |
 | Host: `instagram.com`, `cdninstagram.com`, `fbcdn.net` | Strictly scoped to Instagram and its media CDNs |
+
+### Anonymous Active-User & Download Tracking
+
+- **Downloads** are tracked natively via [GitHub Releases](https://github.com/naborajs/Nista/releases) (live badge at the top of this README).
+- **Active Users** support is built in via optional, privacy-first anonymous heartbeats (`src/shared/telemetry.ts` + `supabase/nista_telemetry.sql`). It sends **only** a random install UUID, extension version, and browser family — zero Instagram data, cookies, usernames, or URLs. Leave `VITE_NISTA_TELEMETRY_URL` / `VITE_NISTA_TELEMETRY_ANON_KEY` unset for zero outbound pings.
 
 ---
 

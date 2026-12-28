@@ -218,19 +218,32 @@ export function buildPageStylesCss(
     rules.push(`[aria-label*="Suggested"], a[href="/explore/people/"] { display: none !important; }`);
   }
 
-  // Chat-safe Panic Blur: blurs feeds, reels, profiles & stories, NEVER DMs/chats or floating Messages drawer
+  // Configurable Blur Mode (blurs chats & search names by default when panicBlurChats !== false;
+  // hovering any single item temporarily lifts blur only on that item!)
   if (focus.panicBlur) {
-    if (!isDirectRoute) {
+    const blurPx = Math.min(30, Math.max(4, Number.isFinite(focus.blurDensity) ? Math.round(focus.blurDensity) : 10));
+    const blurChats = focus.panicBlurChats !== false;
+
+    if (blurChats) {
       rules.push(`
-        main img:not([data-nista-dm-safe="1"]):not([data-nista-dm-safe="1"] *):not(a[href^="/direct/"] *),
-        main video:not([data-nista-dm-safe="1"]):not([data-nista-dm-safe="1"] *),
-        section img:not([data-nista-dm-safe="1"]):not([data-nista-dm-safe="1"] *):not(a[href^="/direct/"] *),
-        section video:not([data-nista-dm-safe="1"]):not([data-nista-dm-safe="1"] *),
-        article img:not([data-nista-dm-safe="1"]):not([data-nista-dm-safe="1"] *),
-        article video:not([data-nista-dm-safe="1"]):not([data-nista-dm-safe="1"] *),
-        header img:not([data-nista-dm-safe="1"]):not([data-nista-dm-safe="1"] *),
-        main span[dir="auto"]:not([data-nista-dm-safe="1"]):not([data-nista-dm-safe="1"] *) {
-          filter: blur(10px) !important;
+        main img:not(#nista-shadow-root-host *),
+        main video:not(#nista-shadow-root-host *),
+        section img:not(#nista-shadow-root-host *),
+        section video:not(#nista-shadow-root-host *),
+        article img:not(#nista-shadow-root-host *),
+        article video:not(#nista-shadow-root-host *),
+        header img:not(#nista-shadow-root-host *),
+        main span[dir="auto"]:not(#nista-shadow-root-host *),
+        div[role="dialog"] img,
+        div[role="dialog"] span[dir="auto"],
+        [data-nista-ig-drawer="1"] img,
+        [data-nista-ig-drawer="1"] span[dir="auto"],
+        a[href^="/direct/"] img,
+        a[href^="/direct/"] span[dir="auto"],
+        div[data-nista-dm-safe="1"] img,
+        div[data-nista-dm-safe="1"] video,
+        div[data-nista-dm-safe="1"] span[dir="auto"] {
+          filter: blur(${blurPx}px) !important;
           transition: filter 0.14s ease !important;
         }
         main img:hover,
@@ -241,6 +254,20 @@ export function buildPageStylesCss(
         article video:hover,
         header img:hover,
         main span[dir="auto"]:hover,
+        div[role="dialog"] img:hover,
+        div[role="dialog"] span[dir="auto"]:hover,
+        [data-nista-ig-drawer="1"] a:hover img,
+        [data-nista-ig-drawer="1"] a:hover span[dir="auto"],
+        [data-nista-ig-drawer="1"] [role="button"]:hover img,
+        [data-nista-ig-drawer="1"] [role="button"]:hover span[dir="auto"],
+        a[href^="/direct/"]:hover img,
+        a[href^="/direct/"]:hover span[dir="auto"],
+        div[data-nista-dm-safe="1"] [role="row"]:hover img,
+        div[data-nista-dm-safe="1"] [role="row"]:hover video,
+        div[data-nista-dm-safe="1"] [role="row"]:hover span[dir="auto"],
+        div[data-nista-dm-safe="1"] img:hover,
+        div[data-nista-dm-safe="1"] video:hover,
+        div[data-nista-dm-safe="1"] span[dir="auto"]:hover,
         .nista-hover-stage:hover video,
         .nista-hover-stage.nista-hover-active video,
         .nista-hover-stage:hover img,
@@ -248,15 +275,45 @@ export function buildPageStylesCss(
           filter: blur(0) !important;
         }
       `);
-    }
-    rules.push(`
-      [data-nista-dm-safe="1"],
-      [data-nista-dm-safe="1"] *,
-      a[href^="/direct/"],
-      a[href^="/direct/"] * {
-        filter: none !important;
+    } else {
+      if (!isDirectRoute) {
+        rules.push(`
+          main img:not([data-nista-dm-safe="1"]):not([data-nista-dm-safe="1"] *):not(a[href^="/direct/"] *),
+          main video:not([data-nista-dm-safe="1"]):not([data-nista-dm-safe="1"] *):not(a[href^="/direct/"] *),
+          section img:not([data-nista-dm-safe="1"]):not([data-nista-dm-safe="1"] *):not(a[href^="/direct/"] *),
+          section video:not([data-nista-dm-safe="1"]):not([data-nista-dm-safe="1"] *),
+          article img:not([data-nista-dm-safe="1"]):not([data-nista-dm-safe="1"] *),
+          article video:not([data-nista-dm-safe="1"]):not([data-nista-dm-safe="1"] *),
+          header img:not([data-nista-dm-safe="1"]):not([data-nista-dm-safe="1"] *),
+          main span[dir="auto"]:not([data-nista-dm-safe="1"]):not([data-nista-dm-safe="1"] *) {
+            filter: blur(${blurPx}px) !important;
+            transition: filter 0.14s ease !important;
+          }
+          main img:hover,
+          main video:hover,
+          section img:hover,
+          section video:hover,
+          article img:hover,
+          article video:hover,
+          header img:hover,
+          main span[dir="auto"]:hover,
+          .nista-hover-stage:hover video,
+          .nista-hover-stage.nista-hover-active video,
+          .nista-hover-stage:hover img,
+          .nista-hover-stage.nista-hover-active img {
+            filter: blur(0) !important;
+          }
+        `);
       }
-    `);
+      rules.push(`
+        [data-nista-dm-safe="1"],
+        [data-nista-dm-safe="1"] *,
+        a[href^="/direct/"],
+        a[href^="/direct/"] * {
+          filter: none !important;
+        }
+      `);
+    }
   }
 
   // Hide Instagram's duplicate native left sidebar cleanly when Nista sidebar is enabled

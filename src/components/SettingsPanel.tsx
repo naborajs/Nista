@@ -292,10 +292,51 @@ export const SettingsPanel: React.FC<Props> = ({
                   onChange={(v) => onUpdate({ focus: { hideHomeFeed: v } })}
                 />
                 <ToggleRow
-                  title="Panic Blur (Alt+Shift+B)"
-                  info="Blurs feeds, Reels, Stories, and profiles until hovered. DMs and chats remain completely unblurred."
+                  title="Blur Mode (Alt+Shift+B)"
+                  info="Blurs Instagram content until hovered. Great for screen sharing and public browsing."
                   value={settings.focus.panicBlur}
                   onChange={(v) => onUpdate({ focus: { panicBlur: v } })}
+                />
+                <ToggleRow
+                  title="Blur Chats & Search Names"
+                  info="When ON (default), Blur Mode also blurs DM threads, open chats, and search results until hovered. Turn OFF to keep DMs readable while media stays blurred."
+                  value={settings.focus.panicBlurChats !== false}
+                  onChange={(v) => onUpdate({ focus: { panicBlurChats: v } })}
+                />
+                <div className="nista-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 6 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <div style={{ display: 'inline-flex', alignItems: 'center', fontWeight: 600, fontSize: 12.5 }}>
+                      <span>Blur Density</span>
+                      <span className="nista-help-wrap" tabIndex={0}>
+                        <button type="button" className="nista-help-btn" aria-label="About Blur Density">?</button>
+                        <span className="nista-help-tip">Controls how strong the privacy blur is (4px light to 30px heavy).</span>
+                      </span>
+                    </div>
+                    <span className="nista-muted" style={{ fontSize: 11, fontVariantNumeric: 'tabular-nums' }}>
+                      {settings.focus.blurDensity || 10}px
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={4}
+                    max={30}
+                    step={1}
+                    value={settings.focus.blurDensity || 10}
+                    onChange={(e) => onUpdate({ focus: { blurDensity: Number(e.target.value) } })}
+                    style={{ width: '100%', accentColor: 'var(--n-accent)' }}
+                  />
+                </div>
+                <ToggleRow
+                  title="Auto-Blur on Screenshot"
+                  info="Automatically enables Blur Mode if PrintScreen, Win+Shift+S, Ctrl+Shift+S, or Cmd+Shift+3/4/5 is pressed. Shows a one-click Turn off blur button."
+                  value={settings.focus.autoBlurOnScreenshot !== false}
+                  onChange={(v) => onUpdate({ focus: { autoBlurOnScreenshot: v } })}
+                />
+                <ToggleRow
+                  title="Auto-Blur on Screensaver / Lock"
+                  info="Automatically enables Blur Mode when your OS screensaver/lock triggers so Instagram opens blurred when you return."
+                  value={settings.focus.autoBlurOnIdleLock !== false}
+                  onChange={(v) => onUpdate({ focus: { autoBlurOnIdleLock: v } })}
                 />
               </>
             )}

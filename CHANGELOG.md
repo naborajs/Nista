@@ -43,4 +43,11 @@ First major open-source release of **Nista — Instagram Privacy & Power Suite**
 - Bare Story hover icons (`Eye`, `Image` PNG frame, `Pin`, `Fullscreen`, `Open Tab`, `Download`) with background URL prefetch
 - Hover-expandable single left sidebar (`64px → 228px`) with `Add Story` → `Profile` → `Home` → `Reels` → … order, hiding duplicate Instagram sidebars cleanly and removing the `/direct/` left gap
 - Resilient **Multi-Account Switcher** (AES-GCM encrypted local cookie store, `__Host-` / `partitionKey` / `sameSite` handling, post-switch verification, automatic rollback on expired sessions, 2s grace window)
-- **5 themes** (**Royal Dark**, **Royal Black AMOLED**, **Cream White**, **Coral Light**, **Coral Dark**), toolbar popup presets (**Basic** / **Recommended** / **Advanced**), auto-dimmed toolbar icon outside Instagram, **Reel Loop Guard**, chat-safe **Panic Blur (`Alt+Shift+B`)**, and compact click-to-copy dates
+- **5 themes** (**Royal Dark**, **Royal Black AMOLED**, **Cream White**, **Coral Light**, **Coral Dark**), toolbar popup presets (**Basic** / **Recommended** / **Advanced**), auto-dimmed toolbar icon outside Instagram, **Reel Loop Guard**, and compact click-to-copy dates
+
+### Screen-Share Blur Mode & Anonymous Stats
+- Pinned **Blur Mode** toggle in the left sidebar (`Alt+Shift+B`) with floating **`Turn off blur mode`** + **`⚙`** gear shortcut bar
+- Blurs DMs, open chats, and search names by default (`panicBlurChats: true`) — hovering temporarily unblurs only that item
+- Adjustable **Blur Density** slider (`4px–30px`)
+- **Auto-Blur on Screenshot** (`PrintScreen`, `Win+Shift+S`, `Ctrl+Shift+S`, `Cmd+Shift+3/4/5`) and **Auto-Blur on Screensaver / OS Lock** (`chrome.idle`)
+- GitHub Releases download count badge + optional privacy-first anonymous active-user heartbeat (`src/shared/telemetry.ts` + `supabase/nista_telemetry.sql`)

@@ -38,6 +38,10 @@ export interface FocusSettings {
   oledDark: boolean;
   theme: NistaTheme;
   panicBlur: boolean;
+  panicBlurChats: boolean;
+  blurDensity: number;
+  autoBlurOnScreenshot: boolean;
+  autoBlurOnIdleLock: boolean;
 }
 
 export interface DownloadSettings {

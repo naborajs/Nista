@@ -16,6 +16,7 @@ export default defineConfig({
       'declarativeNetRequest',
       'downloads',
       'alarms',
+      'idle',
     ],
     host_permissions: [
       'https://www.instagram.com/*',
