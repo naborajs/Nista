@@ -28,7 +28,12 @@ export const DownloadMenu: React.FC<Props> = ({
 
   const preferPhoto =
     !ctx.currentVideoUrl ||
-    Boolean(ctx.isStory && ctx.hasMusicOrAudio && downloadSettings.preferPhotoForMusicStories);
+    Boolean(
+      ctx.isStory &&
+        ctx.hasMusicOrAudio &&
+        downloadSettings.preferPhotoForMusicStories &&
+        !ctx.currentVideoUrl,
+    );
 
   const externalTarget =
     ctx.currentVideoUrl && !preferPhoto
