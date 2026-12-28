@@ -6,7 +6,6 @@ import {
 } from '../shared/format';
 import {
   getPinnedItems,
-  getProfilePicByUsername,
   getThreadMessages,
   isItemPinned,
 } from '../storage/db';
@@ -37,10 +36,12 @@ export interface OverlayCallbacks {
   onRepost?: (ctx: ActiveMediaContext, rootEl?: HTMLElement) => Promise<void>;
   onOpenRawTab?: (ctx: ActiveMediaContext) => void;
   onOpenStoryStudio?: () => void;
+  onOpenProfileDownload?: (username: string) => void;
 }
 
 const TOOLBAR_ATTR = 'data-nista-toolbar';
 const PFP_ATTR = 'data-nista-pfp-bound';
+const PROFILE_DL_BTN_ID = 'nista-profile-dl-btn';
 const DM_BAR_ID = 'nista-dm-header-controls';
 const ADD_STORY_BTN_ID = 'nista-add-story-tray-btn';
 const ADD_STORY_LI_ID = 'nista-add-story-tray-li';
@@ -574,42 +575,54 @@ export function scanAndInjectMediaToolbars(settings: NistaSettings, callbacks: O
   }
 }
 
-export function bindProfileZoom(settings: NistaSettings, callbacks: OverlayCallbacks): void {
-  if (!settings.ux.profileZoomEnabled) return;
+export function bindProfileZoom(_settings: NistaSettings, callbacks: OverlayCallbacks): void {
+  // Never hijack profile picture clicks — clicking the avatar must open the user's Story natively!
+  // Clean up any legacy attribute/cursor from older builds.
+  document.querySelectorAll(`[${PFP_ATTR}]`).forEach((el) => {
+    if (el instanceof HTMLElement) {
+      el.removeAttribute(PFP_ATTR);
+      el.style.cursor = '';
+      if (el.title.includes('Nista')) el.removeAttribute('title');
+    }
+  });
+
   const username = extractUsernameFromPath(location.pathname);
-  if (!username) return;
+  const existing = document.getElementById(PROFILE_DL_BTN_ID);
+  if (!username) {
+    existing?.remove();
+    return;
+  }
 
-  const avatar = document.querySelector('header img[alt*="profile picture"], header img') as HTMLImageElement | null;
-  if (!avatar || avatar.getAttribute(PFP_ATTR) === username) return;
+  if (existing && existing.getAttribute('data-username') === username) {
+    return;
+  }
+  existing?.remove();
 
-  avatar.setAttribute(PFP_ATTR, username);
-  avatar.style.cursor = 'zoom-in';
-  avatar.title = 'Click to view & download HD profile picture (Nista)';
+  const header = document.querySelector('main header, header');
+  if (!header) return;
 
-  avatar.addEventListener(
-    'click',
-    async (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      const hdUrl = (await getProfilePicByUsername(username)) || avatar.currentSrc || avatar.src;
-      callbacks.onOpenLightbox({
-        title: `@${username}`,
-        subtitle: 'Profile Picture · HD',
-        imageUrl: hdUrl,
-        ctx: {
-          key: `pfp_${username}`,
-          username,
-          isStory: false,
-          isCarousel: false,
-          hasMusicOrAudio: false,
-          currentSlideIndex: 0,
-          currentImageUrl: hdUrl,
-          allSlides: [{ url: hdUrl, kind: 'image', filename: `${username}_avatar.jpg` }],
-        },
-      });
-    },
-    true,
-  );
+  // Locate the profile username heading row (h2 / h1) inside <header>
+  const heading = header.querySelector('h2, h1') as HTMLElement | null;
+  if (!heading) return;
+  const anchorRow = heading.parentElement;
+  if (!anchorRow) return;
+
+  const btn = document.createElement('button');
+  btn.id = PROFILE_DL_BTN_ID;
+  btn.type = 'button';
+  btn.className = 'nista-profile-dl-btn';
+  btn.setAttribute('data-username', username);
+  btn.title = `Download @${username}'s stories, highlights, photos, reels & auto-save`;
+  btn.setAttribute('aria-label', `Download options for ${username}`);
+  btn.innerHTML = SVG_DOWNLOAD_ONE;
+  btn.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    callbacks.onOpenProfileDownload?.(username);
+  });
+
+  // Insert neatly right beside the username/actions row
+  anchorRow.insertBefore(btn, heading.nextSibling);
 }
 
 export function injectDmHeaderControls(settings: NistaSettings, callbacks: OverlayCallbacks): void {
