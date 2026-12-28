@@ -14,6 +14,7 @@ import { enhanceCopyTools } from '../features/copy-tools';
 import {
   bindProfileZoom,
   injectDmHeaderControls,
+  injectInlineStoryViewerTimes,
   renderDeletedMessagesBanner,
   scanAndInjectMediaToolbars,
   type OverlayCallbacks,
@@ -377,9 +378,12 @@ const NistaApp: React.FC = () => {
         case 'story_viewers': {
           if (settingsRef.current.vault.trackOwnStoryViewers) {
             void (async () => {
-              const added = await upsertStoryViewers(payload.storyId, payload.viewers);
-              if (added > 0) {
-                showToast(`Tracked ${added} new story viewer${added > 1 ? 's' : ''} with timestamp.`);
+              const res = await upsertStoryViewers(payload.storyId, payload.viewers);
+              if (res.added > 0) {
+                showToast(`Tracked ${res.added} new story viewer${res.added > 1 ? 's' : ''}.`);
+              }
+              if (res.unliked > 0 && settingsRef.current.vault.trackLikeChanges) {
+                showToast(`${res.unliked} viewer${res.unliked > 1 ? 's' : ''} unliked your story.`);
               }
             })();
           }
@@ -512,6 +516,7 @@ const NistaApp: React.FC = () => {
       scanAndInjectMediaToolbars(cur, callbacks);
       bindProfileZoom(cur, callbacks);
       injectDmHeaderControls(cur, callbacks);
+      void injectInlineStoryViewerTimes(cur);
       void renderDeletedMessagesBanner(cur);
 
       const domProfile = detectProfileFromDom();
