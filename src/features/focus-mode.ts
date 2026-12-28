@@ -2,16 +2,22 @@ import type { FocusSettings, UxSettings } from '../shared/types';
 
 const STYLE_ID = 'nista-dynamic-page-styles';
 
-export function applyPageStyles(focus: FocusSettings, ux: UxSettings): void {
-  let style = document.getElementById(STYLE_ID) as HTMLStyleElement | null;
-  if (!style) {
-    style = document.createElement('style');
-    style.id = STYLE_ID;
-    document.head?.appendChild(style);
-  }
-
+/**
+ * Pure CSS builder for Instagram Web page styles.
+ * Kept free of `document`, `window`, and `location` references so unit tests
+ * can import and verify it directly under `node --test`.
+ */
+export function buildPageStylesCss(
+  focus: FocusSettings,
+  ux: UxSettings,
+  pathname: string,
+): string {
   const theme = focus.theme || (focus.oledDark ? 'royal-black' : 'royal-dark');
   const rules: string[] = [];
+  const sidebarWidth = Math.min(340, Math.max(188, ux.sidebarWidth || 228));
+  const nistaPad = ux.sidebarCollapsed ? 60 : sidebarWidth;
+  const isDirectRoute = pathname.startsWith('/direct');
+  const isStoriesRoute = pathname.startsWith('/stories/');
 
   if (ux.copyToolsEnabled) {
     rules.push(`
@@ -24,7 +30,6 @@ export function applyPageStyles(focus: FocusSettings, ux: UxSettings): void {
 
   // Real 3-Theme Engine applying to BOTH Instagram Web and Nista
   if (theme === 'royal-black') {
-    document.documentElement.style.colorScheme = 'dark';
     rules.push(`
       html, body, main, div[role="main"], nav, header, article, section {
         --ig-primary-background: 0, 0, 0 !important;
@@ -47,7 +52,6 @@ export function applyPageStyles(focus: FocusSettings, ux: UxSettings): void {
       }
     `);
   } else if (theme === 'cream-white') {
-    document.documentElement.style.colorScheme = 'light';
     rules.push(`
       html, body, main, div[role="main"], nav, header, article, section {
         --ig-primary-background: 247, 244, 238 !important;
@@ -70,14 +74,18 @@ export function applyPageStyles(focus: FocusSettings, ux: UxSettings): void {
         background-color: #f7f4ee !important;
         border-color: #ded9d0 !important;
       }
-      body svg:not([fill="#ff3040"]):not([fill="rgb(255, 48, 64)"]) {
+      body svg:not([fill="#ff3040"]):not([fill="rgb(255, 48, 64)"]):not(.nista-hover-circle-btn[data-active="1"] svg):not(.nista-story-eye-fallback svg) {
         color: #141414 !important;
+      }
+      .nista-hover-circle-btn[data-active="1"] svg,
+      .nista-story-eye-fallback svg {
+        color: #ffffff !important;
       }
       .nista-inline-btn {
         color: #141414 !important;
       }
       .nista-inline-btn:hover {
-        background: rgba(0, 0, 0, 0.08) !important;
+        opacity: 1 !important;
       }
       .nista-exact-date {
         color: #6b665f !important;
@@ -85,10 +93,17 @@ export function applyPageStyles(focus: FocusSettings, ux: UxSettings): void {
       .nista-exact-date:hover, .nista-exact-date.copied {
         color: #111111 !important;
       }
+      .nista-add-story-ring {
+        border-color: rgba(20, 20, 20, 0.34) !important;
+        background: rgba(20, 20, 20, 0.04) !important;
+        color: #141414 !important;
+      }
+      .nista-add-story-label {
+        color: #141414 !important;
+      }
     `);
   } else {
     // Royal Dark (#0e0e11 rich deep charcoal)
-    document.documentElement.style.colorScheme = 'dark';
     rules.push(`
       html, body, main, div[role="main"], nav, header, article, section {
         --ig-primary-background: 14, 14, 17 !important;
@@ -117,34 +132,82 @@ export function applyPageStyles(focus: FocusSettings, ux: UxSettings): void {
   if (focus.hideExplore) {
     rules.push(`a[href="/explore/"], a[href^="/explore/"] { display: none !important; }`);
   }
-  if (focus.hideHomeFeed && location.pathname === '/') {
+  if (focus.hideHomeFeed && pathname === '/') {
     rules.push(`main article { display: none !important; }`);
   }
   if (focus.hideSuggested) {
     rules.push(`[aria-label*="Suggested"], a[href="/explore/people/"] { display: none !important; }`);
   }
 
+  // Chat-safe Panic Blur: blurs feeds, reels, profiles & stories, NEVER DMs/chats or floating Messages drawer
   if (focus.panicBlur) {
+    if (!isDirectRoute) {
+      rules.push(`
+        main img:not([data-nista-dm-safe="1"]):not([data-nista-dm-safe="1"] *):not(a[href^="/direct/"] *),
+        main video:not([data-nista-dm-safe="1"]):not([data-nista-dm-safe="1"] *),
+        section img:not([data-nista-dm-safe="1"]):not([data-nista-dm-safe="1"] *):not(a[href^="/direct/"] *),
+        section video:not([data-nista-dm-safe="1"]):not([data-nista-dm-safe="1"] *),
+        article img:not([data-nista-dm-safe="1"]):not([data-nista-dm-safe="1"] *),
+        article video:not([data-nista-dm-safe="1"]):not([data-nista-dm-safe="1"] *),
+        header img:not([data-nista-dm-safe="1"]):not([data-nista-dm-safe="1"] *),
+        main span[dir="auto"]:not([data-nista-dm-safe="1"]):not([data-nista-dm-safe="1"] *) {
+          filter: blur(10px) !important;
+          transition: filter 0.14s ease !important;
+        }
+        main img:hover,
+        main video:hover,
+        section img:hover,
+        section video:hover,
+        article img:hover,
+        article video:hover,
+        header img:hover,
+        main span[dir="auto"]:hover,
+        .nista-hover-stage:hover video,
+        .nista-hover-stage.nista-hover-active video,
+        .nista-hover-stage:hover img,
+        .nista-hover-stage.nista-hover-active img {
+          filter: blur(0) !important;
+        }
+      `);
+    }
     rules.push(`
-      a[href^="/direct/"], div[role="listbox"], div[role="listitem"] img,
-      main img, main video, header img, span[dir="auto"] {
-        filter: blur(10px) !important;
-        transition: filter 0.14s ease !important;
+      [data-nista-dm-safe="1"],
+      [data-nista-dm-safe="1"] *,
+      a[href^="/direct/"],
+      a[href^="/direct/"] * {
+        filter: none !important;
       }
-      a[href^="/direct/"]:hover, div[role="listitem"]:hover img,
-      main img:hover, main video:hover, span[dir="auto"]:hover {
-        filter: blur(0) !important;
+    `);
+  }
+
+  // Hide Instagram's duplicate native left sidebar cleanly when Nista sidebar is enabled
+  if (ux.sidebarEnabled && !ux.showInstagramSidebar && !isStoriesRoute) {
+    rules.push(`
+      :root, body {
+        --nav-narrow-width: 0px !important;
+        --nav-medium-width: 0px !important;
+        --nav-wide-width: 0px !important;
+      }
+      [data-nista-ig-sidebar="1"] {
+        display: none !important;
+      }
+      [data-nista-ig-drawer="1"] {
+        left: ${nistaPad}px !important;
+        z-index: 2147483500 !important;
+      }
+      @media (max-width: 760px) {
+        [data-nista-ig-drawer="1"] {
+          left: 0px !important;
+        }
       }
     `);
   }
 
   // Smooth layout offset matching resizable Nista sidebar width
-  const sidebarWidth = Math.min(340, Math.max(188, ux.sidebarWidth || 228));
-  if (ux.sidebarEnabled && !location.pathname.startsWith('/stories/')) {
-    const pad = ux.sidebarCollapsed ? 60 : sidebarWidth;
+  if (ux.sidebarEnabled && !isStoriesRoute) {
     rules.push(`
       body {
-        padding-left: ${pad}px !important;
+        padding-left: ${nistaPad}px !important;
         box-sizing: border-box !important;
         transition: padding-left 0.2s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.22s ease !important;
       }
@@ -174,124 +237,259 @@ export function applyPageStyles(focus: FocusSettings, ux: UxSettings): void {
       font-weight: 600;
     }
 
+    /* Bare monochrome symbols in post bottom action bar — zero pill/background container */
     .nista-inline-actions {
       display: inline-flex;
       align-items: center;
-      gap: 2px;
+      gap: 4px;
       margin-right: 4px;
       vertical-align: middle;
+      background: transparent !important;
+      border: none !important;
+      box-shadow: none !important;
+      padding: 0 !important;
     }
     .nista-inline-btn {
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      width: 32px;
-      height: 32px;
-      padding: 0;
-      border: none;
-      border-radius: 8px;
-      background: transparent;
+      width: 28px;
+      height: 28px;
+      padding: 0 !important;
+      margin: 0 !important;
+      border: none !important;
+      border-radius: 0 !important;
+      background: transparent !important;
+      box-shadow: none !important;
       color: #f5f5f5;
       cursor: pointer;
-      opacity: 0.9;
-      transition: opacity 0.14s ease, background 0.14s ease, transform 0.12s cubic-bezier(0.22, 1, 0.36, 1);
+      opacity: 0.88;
+      transition: opacity 0.14s ease, transform 0.12s cubic-bezier(0.22, 1, 0.36, 1);
     }
     .nista-inline-btn:hover {
       opacity: 1;
-      background: rgba(255, 255, 255, 0.09);
+      background: transparent !important;
+      transform: scale(1.06);
     }
     .nista-inline-btn:active {
       transform: scale(0.92);
     }
+    .nista-inline-btn[data-pinned="1"] {
+      opacity: 1;
+    }
 
-    .nista-reel-actions {
-      display: flex;
+    /* Stories tray Add Story item matching IG story circle geometry */
+    .nista-add-story-item {
+      display: inline-flex;
       flex-direction: column;
       align-items: center;
-      gap: 10px;
-      margin-bottom: 10px;
-    }
-    .nista-reel-actions .nista-inline-btn {
-      width: 36px;
-      height: 36px;
-      border-radius: 999px;
-      background: rgba(255, 255, 255, 0.08);
-      backdrop-filter: blur(8px);
-    }
-
-    .nista-media-toolbar {
-      position: absolute;
-      bottom: 12px;
-      right: 12px;
-      z-index: 30;
-      display: inline-flex;
-      align-items: center;
-      gap: 2px;
-      padding: 3px;
-      border-radius: 10px;
-      background: rgba(0, 0, 0, 0.78);
-      backdrop-filter: blur(12px);
-      border: 1px solid rgba(255, 255, 255, 0.14);
-    }
-    .nista-icon-btn {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      width: 30px;
-      height: 30px;
-      border-radius: 8px;
+      justify-content: flex-start;
+      gap: 6px;
+      width: 68px;
+      padding: 0 3px;
+      margin: 0 4px 0 0;
       border: none;
       background: transparent;
-      color: #ffffff;
       cursor: pointer;
-      padding: 0;
-      transition: background 0.14s ease, transform 0.1s ease;
-    }
-    .nista-icon-btn:hover {
-      background: rgba(255, 255, 255, 0.14);
-      transform: scale(1.04);
-    }
-
-    .nista-story-dock {
-      position: fixed;
-      bottom: 22px;
-      right: 26px;
-      z-index: 2147483635;
-      display: inline-flex;
-      align-items: center;
-      gap: 4px;
-      padding: 5px 7px;
-      border-radius: 12px;
-      background: rgba(12, 12, 14, 0.9);
-      backdrop-filter: blur(14px);
-      border: 1px solid rgba(255, 255, 255, 0.16);
-      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.6);
+      flex-shrink: 0;
+      vertical-align: top;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     }
-    .nista-story-btn {
+    .nista-add-story-ring {
+      width: 62px;
+      height: 62px;
+      border-radius: 999px;
+      border: 1.5px dashed rgba(255, 255, 255, 0.38);
+      background: rgba(255, 255, 255, 0.04);
+      color: #f5f5f7;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-sizing: border-box;
+      transition: border-color 0.15s ease, background 0.15s ease, transform 0.12s ease;
+    }
+    .nista-add-story-item:hover .nista-add-story-ring {
+      border-color: rgba(255, 255, 255, 0.72);
+      background: rgba(255, 255, 255, 0.09);
+      transform: scale(1.03);
+    }
+    .nista-add-story-label {
+      font-size: 11px;
+      line-height: 14px;
+      font-weight: 400;
+      color: #e4e4e7;
+      max-width: 66px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      text-align: center;
+    }
+
+    /* Unified hover-only controls for Reels, Videos & Stories */
+    .nista-hover-stage {
+      position: relative;
+    }
+    .nista-hover-overlay {
+      position: absolute;
+      inset: 0;
+      z-index: 2147483000;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 0.16s ease;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    .nista-hover-stage:hover > .nista-hover-overlay,
+    .nista-hover-stage.nista-hover-active > .nista-hover-overlay,
+    .nista-hover-stage.nista-dragging > .nista-hover-overlay {
+      opacity: 1;
+    }
+
+    /* Draggable top seek bar */
+    .nista-seek-bar {
+      position: absolute;
+      top: 6px;
+      left: 8px;
+      right: 8px;
+      height: 18px;
+      display: flex;
+      align-items: center;
+      pointer-events: none;
+      cursor: pointer;
+      touch-action: none;
+    }
+    .nista-hover-stage:hover > .nista-hover-overlay .nista-seek-bar,
+    .nista-hover-stage.nista-hover-active > .nista-hover-overlay .nista-seek-bar,
+    .nista-hover-stage.nista-dragging > .nista-hover-overlay .nista-seek-bar {
+      pointer-events: auto;
+    }
+    .nista-seek-track {
+      position: relative;
+      width: 100%;
+      height: 4px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.34);
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+      transition: height 0.12s ease;
+    }
+    .nista-seek-bar:hover .nista-seek-track,
+    .nista-hover-stage.nista-dragging .nista-seek-track {
+      height: 6px;
+    }
+    .nista-seek-fill {
+      position: absolute;
+      left: 0;
+      top: 0;
+      bottom: 0;
+      width: 0%;
+      border-radius: 999px;
+      background: #ffffff;
+    }
+    .nista-seek-thumb {
+      position: absolute;
+      top: 50%;
+      left: 0%;
+      width: 12px;
+      height: 12px;
+      border-radius: 999px;
+      background: #ffffff;
+      box-shadow: 0 1px 6px rgba(0, 0, 0, 0.55);
+      transform: translate(-50%, -50%);
+      pointer-events: none;
+    }
+
+    /* Circular action buttons on Reels & feed/profile videos */
+    .nista-hover-actions {
+      position: absolute;
+      top: 28px;
+      right: 10px;
+      display: flex;
+      flex-direction: row;
+      flex-wrap: nowrap;
+      align-items: center;
+      gap: 6px;
+      pointer-events: none;
+    }
+    .nista-hover-stage:hover > .nista-hover-overlay .nista-hover-actions,
+    .nista-hover-stage.nista-hover-active > .nista-hover-overlay .nista-hover-actions,
+    .nista-hover-stage.nista-dragging > .nista-hover-overlay .nista-hover-actions {
+      pointer-events: auto;
+    }
+    .nista-hover-circle-btn {
+      width: 34px;
+      height: 34px;
+      border-radius: 999px;
+      border: 1px solid rgba(0, 0, 0, 0.12);
+      background: rgba(255, 255, 255, 0.94);
+      color: #111111;
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      gap: 5px;
-      height: 32px;
-      min-width: 32px;
-      padding: 0 9px;
-      border-radius: 8px;
-      border: none;
-      background: transparent;
-      color: #ffffff;
-      font-size: 11px;
-      font-weight: 600;
+      padding: 0;
       cursor: pointer;
-      transition: background 0.14s ease;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.34);
+      transition: transform 0.12s cubic-bezier(0.22, 1, 0.36, 1), background 0.12s ease;
+      flex-shrink: 0;
+    }
+    .nista-hover-circle-btn:hover {
+      background: #ffffff;
+      transform: scale(1.07);
+    }
+    .nista-hover-circle-btn:active {
+      transform: scale(0.94);
+    }
+    .nista-hover-circle-btn[data-active="1"] {
+      background: #111111;
+      color: #ffffff;
+      border-color: rgba(255, 255, 255, 0.65);
+    }
+
+    /* Stories single horizontal line at bottom of Story stage (never stacked) */
+    .nista-story-hover-row {
+      position: absolute;
+      bottom: 66px;
+      right: 16px;
+      display: flex;
+      flex-direction: row;
+      flex-wrap: nowrap;
+      align-items: center;
+      gap: 6px;
+      pointer-events: none;
       white-space: nowrap;
     }
-    .nista-story-btn:hover {
-      background: rgba(255, 255, 255, 0.14);
+    .nista-hover-stage:hover > .nista-hover-overlay .nista-story-hover-row,
+    .nista-hover-stage.nista-hover-active > .nista-hover-overlay .nista-story-hover-row,
+    .nista-hover-stage.nista-dragging > .nista-hover-overlay .nista-story-hover-row {
+      pointer-events: auto;
     }
-    .nista-story-btn.active-eye {
+
+    /* Minimal unobtrusive Story Eye fallback when videoControlsEnabled is OFF */
+    .nista-story-eye-fallback {
+      position: fixed;
+      bottom: 22px;
+      right: 22px;
+      z-index: 2147483600;
+      width: 34px;
+      height: 34px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      background: rgba(16, 16, 20, 0.78);
+      color: #ffffff;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      backdrop-filter: blur(8px);
+      opacity: 0.75;
+      transition: opacity 0.14s ease, transform 0.12s ease;
+    }
+    .nista-story-eye-fallback:hover {
+      opacity: 1;
+      transform: scale(1.06);
+    }
+    .nista-story-eye-fallback.active-eye {
       background: #ffffff;
-      color: #000000;
+      color: #111111;
+      opacity: 1;
     }
 
     .nista-deleted-card {
@@ -307,5 +505,18 @@ export function applyPageStyles(focus: FocusSettings, ux: UxSettings): void {
     }
   `);
 
-  style.textContent = rules.join('\n');
+  return rules.join('\n');
+}
+
+export function applyPageStyles(focus: FocusSettings, ux: UxSettings): void {
+  let style = document.getElementById(STYLE_ID) as HTMLStyleElement | null;
+  if (!style) {
+    style = document.createElement('style');
+    style.id = STYLE_ID;
+    document.head?.appendChild(style);
+  }
+
+  const theme = focus.theme || (focus.oledDark ? 'royal-black' : 'royal-dark');
+  document.documentElement.style.colorScheme = theme === 'cream-white' ? 'light' : 'dark';
+  style.textContent = buildPageStylesCss(focus, ux, location.pathname);
 }
