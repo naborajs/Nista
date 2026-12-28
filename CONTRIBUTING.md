@@ -36,13 +36,14 @@ npm run dev
 
 | Directory | Responsibility |
 | :--- | :--- |
-| `src/entrypoints/main-hook.content.ts` | `MAIN`-world `document_start` hooks (fetch/XHR/sendBeacon/WS, Ghost Mode, React Fiber reader) |
+| `src/entrypoints/main-hook.content.ts` | `MAIN`-world `document_start` hooks (Ghost Mode, React Fiber reader, GraphQL `doc_id` learner, Story loop lock, `getDisplayMedia` hook) |
+| `src/entrypoints/prepaint.content.ts` | `0 ms` `document_start` anti-flash theme & Blur Mode applier |
 | `src/entrypoints/ui.content.tsx` | Isolated Shadow DOM React host, state sync, Vault & modal mounting |
-| `src/entrypoints/background.ts` | MV3 service worker (DNR rules, confirmed download logging, `chrome.alarms`, Story/DM schedulers, account vault) |
+| `src/entrypoints/background.ts` | MV3 service worker (DNR rules, confirmed download logging, `chrome.alarms`, Story/DM schedulers, silent auto-save, `tabCapture` blur, account vault) |
 | `src/entrypoints/popup/` | Toolbar popup with Basic / Recommended / Advanced presets & quick toggles |
 | `src/ghost/` | Request classification patterns, passive JSON/WebSocket harvesting, DNR rule builder |
-| `src/features/` | DOM overlays, top-level media portal, profile/carousel downloader, exact dates, focus mode, Reel Loop Guard |
-| `src/components/` | Sidebar, Settings, Diagnostics, Vault, Story Studio, Schedule DM, Profile Download modal |
-| `src/storage/` | IndexedDB v6 (`nista_vault`), AES-GCM encrypted local cookie vault, settings sync |
-| `src/shared/` | Shared types, defaults, formatters, safe runtime messaging & bridge helpers |
-| `tests/` | Node native test suite (`node --test tests/*.test.ts`) |
+| `src/features/` | DOM overlays, top-level media portal, single-folder writer, profile/carousel downloader, exact dates, focus mode, Reel Loop Guard |
+| `src/components/` | Sidebar, Settings, Diagnostics, 2-column Vault Command Center, Story Studio, Schedule DM, Profile Download modal |
+| `src/storage/` | IndexedDB v6 (`nista_vault`), unified auto-save ledger, AES-GCM encrypted local cookie vault, settings sync |
+| `src/shared/` | Shared types, defaults, formatters, pure auto-save & vault analytics helpers, safe runtime bridge |
+| `tests/` | Node native test suite (`node --test tests/*.test.ts`, 60 tests across 12 suites) |
