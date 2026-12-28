@@ -12,6 +12,7 @@ const OVERLAY_CLASS = 'nista-hover-overlay';
 const STAGE_CLASS = 'nista-hover-stage';
 const STORY_EYE_FALLBACK_ID = 'nista-story-eye-fallback';
 const BOUND_VIDEOS = new WeakSet<HTMLVideoElement>();
+const BOUND_LOOP_VIDEOS = new WeakSet<HTMLVideoElement>();
 const BOUND_STAGES = new WeakSet<HTMLElement>();
 let hoverPinSyncRegistered = false;
 
@@ -49,6 +50,42 @@ const SVG_DOWNLOAD = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none
 const SVG_IMAGE = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-4.5-4.5L6 21"/></svg>`;
 const SVG_EYE = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>`;
 const SVG_EYE_OFF = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c6.5 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.52 13.52 0 0 0 2 12s3.5 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><path d="M9.9 9.9a3 3 0 0 0 4.24 4.24"/><line x1="2" y1="2" x2="22" y2="22"/></svg>`;
+const SVG_LOOP = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></svg>`;
+
+function applyStoryAutoLoop(video: HTMLVideoElement | null, getSettings: () => NistaSettings): void {
+  if (!video) return;
+  const enabled = getSettings().ux.loopStories;
+  if (video.loop !== enabled) {
+    video.loop = enabled;
+  }
+
+  if (BOUND_LOOP_VIDEOS.has(video)) return;
+  BOUND_LOOP_VIDEOS.add(video);
+
+  // Rewind slightly before duration ends so Instagram's auto-advance timer never triggers
+  video.addEventListener('timeupdate', () => {
+    if (!/^\/stories\//i.test(location.pathname)) return;
+    if (!getSettings().ux.loopStories) return;
+    if (video.paused || !Number.isFinite(video.duration) || video.duration <= 0.6) return;
+    if (video.duration - video.currentTime <= 0.16) {
+      video.currentTime = 0;
+      void video.play().catch(() => {});
+    }
+  });
+
+  video.addEventListener(
+    'ended',
+    (e) => {
+      if (!/^\/stories\//i.test(location.pathname)) return;
+      if (!getSettings().ux.loopStories) return;
+      e.stopImmediatePropagation();
+      e.preventDefault();
+      video.currentTime = 0;
+      void video.play().catch(() => {});
+    },
+    true,
+  );
+}
 
 function emitToast(msg: string, isError = false): void {
   window.dispatchEvent(new CustomEvent('nista:toast', { detail: { msg, isError } }));
@@ -503,6 +540,28 @@ function mountOrUpdateOverlay(
   }
 
   if (mode === 'story') {
+    const loopBtn = makeCircleBtn(
+      SVG_LOOP,
+      settings.ux.loopStories
+        ? 'Auto-loop Story ON (click to let stories auto-advance)'
+        : 'Auto-loop Story OFF (click to loop this story)',
+      'loop',
+      () => {
+        const nextVal = !getSettings().ux.loopStories;
+        loopBtn.dataset.active = nextVal ? '1' : '0';
+        loopBtn.title = nextVal
+          ? 'Auto-loop Story ON (click to let stories auto-advance)'
+          : 'Auto-loop Story OFF (click to loop this story)';
+        void chrome.runtime.sendMessage({
+          type: 'NISTA_UPDATE_SETTINGS',
+          patch: { ux: { loopStories: nextVal } },
+        });
+        emitToast(nextVal ? 'Story auto-loop ON' : 'Story auto-loop OFF');
+      },
+    );
+    loopBtn.dataset.active = settings.ux.loopStories ? '1' : '0';
+    actions.appendChild(loopBtn);
+
     actions.appendChild(
       makeCircleBtn(
         SVG_IMAGE,
@@ -652,6 +711,7 @@ export function syncHoverControls(
     }
 
     if (targetMedia) {
+      applyStoryAutoLoop(activeVideo, getSettings);
       const stage = findStoryStage(targetMedia);
       activeStages.add(stage);
       mountOrUpdateOverlay(stage, 'story', activeVideo, getSettings, callbacks);
