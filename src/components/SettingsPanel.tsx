@@ -276,8 +276,8 @@ export const SettingsPanel: React.FC<Props> = ({
                   onChange={(v) => onUpdate({ downloads: { promptCategoryOnClick: v } })}
                 />
                 <ToggleRow
-                  title="Bundle Carousel 'All' as ZIP"
-                  desc="Download multi-slide posts as one .zip file."
+                  title="Bundle Multi-File Downloads as ZIP"
+                  desc="Saves carousels & bulk profile media in one .zip so Brave/Chrome never asks for a save location on every single file."
                   value={settings.downloads.bundleCarouselAsZip}
                   onChange={(v) => onUpdate({ downloads: { bundleCarouselAsZip: v } })}
                 />
@@ -454,6 +454,12 @@ export const SettingsPanel: React.FC<Props> = ({
                   desc="Keep Instagram's native left navigation bar visible alongside Nista."
                   value={settings.ux.showInstagramSidebar}
                   onChange={(v) => onUpdate({ ux: { showInstagramSidebar: v } })}
+                />
+                <ToggleRow
+                  title="Auto-Loop Story Videos"
+                  desc="Keeps video/reel stories looping until you click next instead of auto-advancing."
+                  value={settings.ux.loopStories}
+                  onChange={(v) => onUpdate({ ux: { loopStories: v } })}
                 />
                 <ToggleRow
                   title="Hover Video Controls"
