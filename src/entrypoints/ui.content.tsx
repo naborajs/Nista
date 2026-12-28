@@ -19,14 +19,18 @@ import {
 } from '../features/dom-overlays';
 import { enhanceExactDates } from '../features/exact-dates';
 import { applyPageStyles } from '../features/focus-mode';
+import { attachHoverControls } from '../features/hover-controls';
 import {
   downloadContextMedia,
+  findNativeRepostButton,
+  resolveNonBlobMediaUrl,
+  togglePinForContext,
   type ActiveMediaContext,
 } from '../features/media-actions';
 import { ReelLoopGuard } from '../features/reel-loop-guard';
 import { attachReelsControls } from '../features/reels-controls';
 import { emitIsoToMain, onMainToIso } from '../shared/bridge';
-import { createEmptyGhostStats, DEFAULT_SETTINGS } from '../shared/constants';
+import { createEmptyGhostStats, DEFAULT_SETTINGS, PROFILES_STORAGE_KEY, SETTINGS_STORAGE_KEY } from '../shared/constants';
 import type {
   BgMessage,
   GhostStats,
@@ -35,6 +39,7 @@ import type {
 } from '../shared/types';
 import {
   addStoryHistory,
+  getPinnedCount,
   getVaultCounts,
   markMessagesDeleted,
   saveMediaBlobWithCap,
@@ -44,25 +49,45 @@ import {
 } from '../storage/db';
 import type { SettingsPatch } from '../storage/settings';
 
-function sendBg<T = { ok: boolean; error?: string; settings?: NistaSettings; profiles?: ProfileSummary[]; dnrActive?: boolean }>(
-  msg: BgMessage,
-): Promise<T> {
+function sendBg<
+  T = {
+    ok: boolean;
+    error?: string;
+    settings?: NistaSettings;
+    profiles?: ProfileSummary[];
+    dnrActive?: boolean;
+    count?: number;
+  },
+>(msg: BgMessage): Promise<T> {
   return chrome.runtime.sendMessage(msg) as Promise<T>;
 }
 
 function detectProfileFromDom(): { username?: string; avatarUrl?: string } {
-  const links = Array.from(document.querySelectorAll('a[href^="/"]'));
-  for (const link of links) {
-    const img = link.querySelector('img[alt*="profile picture"]') as HTMLImageElement | null;
-    if (!img) continue;
+  const navLinks = Array.from(
+    document.querySelectorAll('nav a[href^="/"], [data-nista-ig-sidebar="1"] a[href^="/"]'),
+  );
+  const reserved = /^(explore|reels|reel|direct|stories|accounts|p|tv|notifications|your_activity|archive|saved|live)$/i;
+
+  for (const link of navLinks) {
+    if (
+      link.closest(
+        '#nista-shadow-root-host, main, div[role="main"], article, section, [role="dialog"], [role="menu"]',
+      )
+    ) {
+      continue;
+    }
     const href = link.getAttribute('href') || '';
     const m = href.match(/^\/([A-Za-z0-9._]+)\/?$/);
-    if (m?.[1] && !/^(explore|reels|direct|stories|accounts)$/i.test(m[1])) {
-      return {
-        username: m[1],
-        avatarUrl: img.currentSrc || img.src || undefined,
-      };
-    }
+    if (!m?.[1] || reserved.test(m[1])) continue;
+
+    const img = link.querySelector('img[alt*="profile picture" i]') as HTMLImageElement | null;
+    const labelText = link.textContent?.trim().toLowerCase() || '';
+    if (!img && labelText !== 'profile') continue;
+
+    return {
+      username: m[1],
+      avatarUrl: img ? img.currentSrc || img.src || undefined : undefined,
+    };
   }
   return {};
 }
@@ -72,6 +97,8 @@ const NistaApp: React.FC = () => {
   const [stats, setStats] = useState<GhostStats>(createEmptyGhostStats);
   const [profiles, setProfiles] = useState<ProfileSummary[]>([]);
   const [activeHint, setActiveHint] = useState<{ username?: string; avatarUrl?: string; fullName?: string }>({});
+  const [pinnedCount, setPinnedCount] = useState(0);
+  const [downloadCount, setDownloadCount] = useState(0);
   const [deletedCount, setDeletedCount] = useState(0);
   const [reelCount, setReelCount] = useState(0);
   const [loopModalCount, setLoopModalCount] = useState<number | null>(null);
@@ -88,6 +115,7 @@ const NistaApp: React.FC = () => {
   settingsRef.current = settings;
   const loopGuardRef = useRef<ReelLoopGuard | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const lastCapturedKeyRef = useRef<string>('');
 
   const theme = settings.focus.theme || (settings.focus.oledDark ? 'royal-black' : 'royal-dark');
 
@@ -121,9 +149,43 @@ const NistaApp: React.FC = () => {
     if (res?.ok && res.profiles) setProfiles(res.profiles);
   };
 
-  const refreshVaultCount = async () => {
-    const counts = await getVaultCounts();
-    setDeletedCount(counts.deleted);
+  const autoCaptureProfile = async (hint: {
+    username?: string;
+    fullName?: string;
+    avatarUrl?: string;
+    source?: 'api' | 'dom';
+  }) => {
+    const source = hint.source || 'dom';
+    const key = `${source}|${hint.username || ''}|${hint.avatarUrl || ''}`;
+    if (!hint.username && !hint.avatarUrl) return;
+    if (lastCapturedKeyRef.current === key) return;
+    lastCapturedKeyRef.current = key;
+    const res = await sendBg<{ ok: boolean; profiles?: ProfileSummary[] }>({
+      type: 'NISTA_PROFILES_AUTO_CAPTURE',
+      username: hint.username,
+      fullName: hint.fullName,
+      avatarUrl: hint.avatarUrl,
+      source,
+    } as BgMessage);
+    if (res?.ok && res.profiles) {
+      setProfiles(res.profiles);
+    }
+  };
+
+  const refreshCounts = async () => {
+    const [vaultCounts, pinTotal, dlRes] = await Promise.all([
+      getVaultCounts().catch(() => ({ total: 0, deleted: 0 })),
+      getPinnedCount().catch(() => 0),
+      sendBg<{ ok: boolean; count?: number }>({ type: 'NISTA_GET_DOWNLOAD_COUNT' }).catch(() => ({
+        ok: false,
+        count: 0,
+      })),
+    ]);
+    setDeletedCount(vaultCounts.deleted);
+    setPinnedCount(pinTotal);
+    if (dlRes?.ok && typeof dlRes.count === 'number') {
+      setDownloadCount(dlRes.count);
+    }
   };
 
   const performDownload = async (
@@ -149,6 +211,7 @@ const NistaApp: React.FC = () => {
         reason,
       );
       if (res.ok) {
+        await refreshCounts();
         showToast(
           effectiveMode === 'all'
             ? `Saved ${res.count ?? ctx.allSlides.length} items to Nista/${cat}`
@@ -177,21 +240,50 @@ const NistaApp: React.FC = () => {
         applyPageStyles(res.settings.focus, res.settings.ux);
       }
       emitIsoToMain({ kind: 'request_health' });
-      await Promise.all([refreshProfiles(), refreshVaultCount()]);
+
+      const domProfile = detectProfileFromDom();
+      if (domProfile.username || domProfile.avatarUrl) {
+        setActiveHint((prev) => ({ ...prev, ...domProfile }));
+        await autoCaptureProfile({ ...domProfile, source: 'dom' });
+      }
+      await Promise.all([refreshProfiles(), refreshCounts()]);
     };
     void init();
 
     const onStorage = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
-      if (area !== 'local' || !changes.nista_settings_v1) return;
-      const next = changes.nista_settings_v1.newValue as NistaSettings | undefined;
-      if (!next) return;
-      setSettings(next);
-      settingsRef.current = next;
-      emitIsoToMain({ kind: 'settings_sync', settings: next.ghost });
-      applyPageStyles(next.focus, next.ux);
-      loopGuardRef.current?.updateSettings(next.loopGuard);
+      if (area !== 'local') return;
+      if (changes[SETTINGS_STORAGE_KEY]) {
+        const next = changes[SETTINGS_STORAGE_KEY].newValue as NistaSettings | undefined;
+        if (next) {
+          setSettings(next);
+          settingsRef.current = next;
+          emitIsoToMain({ kind: 'settings_sync', settings: next.ghost });
+          applyPageStyles(next.focus, next.ux);
+          loopGuardRef.current?.updateSettings(next.loopGuard);
+        }
+      }
+      if (changes[PROFILES_STORAGE_KEY]) {
+        void refreshProfiles();
+      }
     };
     chrome.storage.onChanged.addListener(onStorage);
+
+    const onCountsChanged = () => {
+      void refreshCounts();
+    };
+    const onOpenStoryStudio = () => {
+      setStoryStudioOpen(true);
+    };
+    const onCustomToast = (e: Event) => {
+      const detail = (e as CustomEvent<{ msg?: string; isError?: boolean }>).detail;
+      if (detail?.msg) {
+        showToast(detail.msg, Boolean(detail.isError));
+      }
+    };
+
+    window.addEventListener('nista:counts-changed', onCountsChanged);
+    window.addEventListener('nista:open-story-studio', onOpenStoryStudio);
+    window.addEventListener('nista:toast', onCustomToast);
 
     const stopBridge = onMainToIso((payload) => {
       if (disposed) return;
@@ -252,7 +344,7 @@ const NistaApp: React.FC = () => {
           void (async () => {
             const updated = await markMessagesDeleted(payload.threadId, payload.messageIds, payload.at);
             if (updated.length > 0) {
-              await refreshVaultCount();
+              await refreshCounts();
               showToast(`Saved ${updated.length} unsent message${updated.length > 1 ? 's' : ''}.`);
               void renderDeletedMessagesBanner(settingsRef.current);
             }
@@ -294,11 +386,18 @@ const NistaApp: React.FC = () => {
           break;
         }
         case 'active_profile_hint': {
+          const nextHint = {
+            username: payload.username,
+            avatarUrl: payload.avatarUrl,
+            fullName: payload.fullName,
+            source: 'api' as const,
+          };
           setActiveHint((prev) => ({
-            username: payload.username || prev.username,
-            avatarUrl: payload.avatarUrl || prev.avatarUrl,
-            fullName: payload.fullName || prev.fullName,
+            username: nextHint.username || prev.username,
+            avatarUrl: nextHint.avatarUrl || prev.avatarUrl,
+            fullName: nextHint.fullName || prev.fullName,
           }));
+          void autoCaptureProfile(nextHint);
           break;
         }
       }
@@ -346,7 +445,35 @@ const NistaApp: React.FC = () => {
         void updateSettings({ ghost: { allowedThreadIds: next } });
         showToast(next.includes(threadId) ? 'Ghost paused for this chat.' : 'Ghost re-enabled for this chat.');
       },
+      onTogglePin: async (ctx) => {
+        const pinned = await togglePinForContext(ctx);
+        await refreshCounts();
+        return pinned;
+      },
+      onRepost: async (ctx, rootEl) => {
+        const nativeBtn = findNativeRepostButton(rootEl);
+        if (nativeBtn) {
+          nativeBtn.click();
+          showToast('Triggered Instagram Repost');
+          return;
+        }
+        await performDownload(ctx, 'single');
+        showToast('Native repost unavailable here — saved media instead');
+      },
+      onOpenRawTab: (ctx) => {
+        const rawUrl = resolveNonBlobMediaUrl(ctx);
+        if (!rawUrl) {
+          showToast('Raw media URL unavailable (stream is blob-only)', true);
+          return;
+        }
+        void sendBg({ type: 'NISTA_OPEN_TAB', url: rawUrl });
+      },
+      onOpenStoryStudio: () => {
+        setStoryStudioOpen(true);
+      },
     };
+
+    const stopHoverCtrl = attachHoverControls(() => settingsRef.current, callbacks);
 
     const runDomPass = () => {
       const cur = settingsRef.current;
@@ -358,7 +485,6 @@ const NistaApp: React.FC = () => {
       injectDmHeaderControls(cur, callbacks);
       void renderDeletedMessagesBanner(cur);
 
-      // Reliable DOM fallback so active account username/avatar always show up
       const domProfile = detectProfileFromDom();
       if (domProfile.username) {
         setActiveHint((prev) =>
@@ -366,6 +492,7 @@ const NistaApp: React.FC = () => {
             ? prev
             : { ...prev, ...domProfile },
         );
+        void autoCaptureProfile({ ...domProfile, source: 'dom' });
       }
     };
 
@@ -385,16 +512,22 @@ const NistaApp: React.FC = () => {
     return () => {
       disposed = true;
       chrome.storage.onChanged.removeListener(onStorage);
+      window.removeEventListener('nista:counts-changed', onCountsChanged);
+      window.removeEventListener('nista:open-story-studio', onOpenStoryStudio);
+      window.removeEventListener('nista:toast', onCustomToast);
       stopBridge();
       guard.stop();
       stopReelsCtrl();
+      stopHoverCtrl();
       window.clearInterval(domInterval);
       window.removeEventListener('keydown', onKeyDown);
     };
   }, []);
 
   const navigateIg = (targetPath: string) => {
-    const existingLink = document.querySelector(`a[href="${targetPath}"]`) as HTMLAnchorElement | null;
+    const existingLink = Array.from(document.querySelectorAll(`a[href="${targetPath}"]`)).find(
+      (el) => !el.closest('#nista-shadow-root-host'),
+    ) as HTMLAnchorElement | undefined;
     if (existingLink) {
       existingLink.click();
       return;
@@ -408,32 +541,36 @@ const NistaApp: React.FC = () => {
         settings={settings}
         profiles={profiles}
         activeHint={activeHint}
+        pinnedCount={pinnedCount}
+        downloadCount={downloadCount}
         deletedCount={deletedCount}
         reelCount={reelCount}
         onUpdate={(patch) => void updateSettings(patch)}
         onOpenVault={(tab) => setVaultOpen(tab)}
         onOpenStoryStudio={() => setStoryStudioOpen(true)}
-        onOpenSettings={() => setSettingsOpen(true)}
-        onSaveCurrentProfile={async (label, color) => {
-          const domHint = detectProfileFromDom();
-          const res = await sendBg({
-            type: 'NISTA_PROFILES_SAVE_CURRENT',
-            label,
-            color,
-            username: activeHint.username || domHint.username,
-            fullName: activeHint.fullName,
-            avatarUrl: activeHint.avatarUrl || domHint.avatarUrl,
-          });
-          if (res?.ok && res.profiles) {
-            setProfiles(res.profiles);
-            showToast(`Saved "${label}".`);
-          } else {
-            showToast(res?.error || 'Could not save current account.', true);
-          }
+        onOpenDiagnostics={() => {
+          emitIsoToMain({ kind: 'request_health' });
+          setDiagOpen(true);
         }}
+        onOpenSettings={() => setSettingsOpen(true)}
         onSwitchProfile={async (profileId) => {
           const res = await sendBg({ type: 'NISTA_PROFILES_SWITCH', profileId });
           if (!res?.ok) showToast(res?.error || 'Switch failed.', true);
+        }}
+        onAddAccount={async () => {
+          const res = await sendBg({ type: 'NISTA_PROFILES_ADD_ACCOUNT' });
+          if (!res?.ok) showToast(res?.error || 'Could not start add-account flow.', true);
+        }}
+        onLogout={async () => {
+          const res = await sendBg({ type: 'NISTA_PROFILES_LOGOUT' });
+          if (!res?.ok) showToast(res?.error || 'Could not log out.', true);
+        }}
+        onUpdateProfileLabel={async (profileId, label) => {
+          const res = await sendBg({ type: 'NISTA_PROFILES_UPDATE_META', profileId, label });
+          if (res?.ok && res.profiles) {
+            setProfiles(res.profiles);
+            showToast('Updated account label.');
+          }
         }}
         onDeleteProfile={async (profileId) => {
           const res = await sendBg({ type: 'NISTA_PROFILES_DELETE', profileId });
