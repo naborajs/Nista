@@ -154,5 +154,13 @@ describe('buildPageStylesCss — Chat-safe Panic Blur & IG sidebar visibility', 
     const css = buildPageStylesCss(makeFocus(), makeUx(), '/stories/alice/1/');
     assert.match(css, /\.nista-story-hover-row\s*\{[\s\S]*flex-direction:\s*row;[\s\S]*flex-wrap:\s*nowrap;/);
     assert.match(css, /\.nista-inline-btn\s*\{[\s\S]*border:\s*none\s*!important;[\s\S]*background:\s*transparent\s*!important;/);
+    assert.match(css, /\[data-nista-story-progress="1"\]\s*\{[\s\S]*opacity:\s*0\s*!important;/);
+  });
+
+  it('defaults screen-share, screenshot, idle-lock, and chat blur protections ON', () => {
+    assert.equal(DEFAULT_SETTINGS.focus.autoBlurOnScreenShare, true);
+    assert.equal(DEFAULT_SETTINGS.focus.autoBlurOnScreenshot, true);
+    assert.equal(DEFAULT_SETTINGS.focus.autoBlurOnIdleLock, true);
+    assert.equal(DEFAULT_SETTINGS.focus.panicBlurChats, true);
   });
 });
