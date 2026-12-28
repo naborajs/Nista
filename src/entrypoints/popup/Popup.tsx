@@ -1,22 +1,118 @@
 import React, { useEffect, useState } from 'react';
-import { ExternalLink, EyeOff, Ghost, Moon, ShieldCheck, Sun } from 'lucide-react';
+import { ExternalLink, EyeOff, Focus, Ghost, Moon, ShieldCheck, Sun } from 'lucide-react';
 import { countActiveFeatures, DEFAULT_SETTINGS } from '../../shared/constants';
 import type { NistaSettings, NistaTheme } from '../../shared/types';
 import type { SettingsPatch } from '../../storage/settings';
 
-const THEME_ORDER: NistaTheme[] = ['royal-dark', 'royal-black', 'cream-white'];
+const THEME_ORDER: NistaTheme[] = [
+  'royal-dark',
+  'royal-black',
+  'cream-white',
+  'coral-light',
+  'coral-dark',
+];
+
 const THEME_NAMES: Record<NistaTheme, string> = {
   'royal-dark': 'Royal Dark',
   'royal-black': 'Royal Black',
   'cream-white': 'Cream White',
+  'coral-light': 'Coral Light',
+  'coral-dark': 'Coral Dark',
 };
+
+interface Palette {
+  bg: string;
+  card: string;
+  fg: string;
+  muted: string;
+  border: string;
+  accentBg: string;
+  accentFg: string;
+  isLight: boolean;
+  pillRadius: number;
+}
+
+function getPalette(theme: NistaTheme): Palette {
+  switch (theme) {
+    case 'royal-black':
+      return {
+        bg: '#000000',
+        card: '#080808',
+        fg: '#ffffff',
+        muted: '#8a8a92',
+        border: 'rgba(255,255,255,0.1)',
+        accentBg: '#ffffff',
+        accentFg: '#000000',
+        isLight: false,
+        pillRadius: 8,
+      };
+    case 'cream-white':
+      return {
+        bg: '#f7f4ee',
+        card: '#fcfaf6',
+        fg: '#141414',
+        muted: '#6b665f',
+        border: '#dfd9ce',
+        accentBg: '#141414',
+        accentFg: '#f7f4ee',
+        isLight: true,
+        pillRadius: 8,
+      };
+    case 'coral-light':
+      return {
+        bg: '#fcfcfc',
+        card: '#ffffff',
+        fg: '#2a373a',
+        muted: '#425659',
+        border: '#d0e1e3',
+        accentBg: '#ff4f64',
+        accentFg: '#ffffff',
+        isLight: true,
+        pillRadius: 9999,
+      };
+    case 'coral-dark':
+      return {
+        bg: '#0f1111',
+        card: '#1b1d1d',
+        fg: '#fcfcfc',
+        muted: '#bababa',
+        border: '#2b2d2d',
+        accentBg: '#ff4f64',
+        accentFg: '#ffffff',
+        isLight: false,
+        pillRadius: 9999,
+      };
+    default:
+      return {
+        bg: '#0e0e11',
+        card: '#141418',
+        fg: '#f5f5f7',
+        muted: '#8e8e96',
+        border: 'rgba(255,255,255,0.09)',
+        accentBg: '#ffffff',
+        accentFg: '#09090b',
+        isLight: false,
+        pillRadius: 8,
+      };
+  }
+}
 
 export const Popup: React.FC = () => {
   const [settings, setSettings] = useState<NistaSettings>(DEFAULT_SETTINGS);
+  const [onInstagram, setOnInstagram] = useState(true);
 
   useEffect(() => {
     chrome.runtime.sendMessage({ type: 'NISTA_GET_SETTINGS' }, (res) => {
       if (res?.ok && res.settings) setSettings(res.settings);
+    });
+    chrome.tabs?.query({ active: true, currentWindow: true }, (tabs) => {
+      const url = tabs?.[0]?.url || '';
+      try {
+        const host = new URL(url).hostname;
+        setOnInstagram(host === 'www.instagram.com' || host === 'instagram.com');
+      } catch {
+        setOnInstagram(false);
+      }
     });
   }, []);
 
@@ -26,32 +122,81 @@ export const Popup: React.FC = () => {
     });
   };
 
+  const applyPreset = (preset: 'basic' | 'recommended' | 'advanced') => {
+    if (preset === 'basic') {
+      update({
+        ghost: {
+          enabled: true,
+          hideStorySeen: true,
+          autoViewOnStoryLike: true,
+          hideDmSeen: true,
+          autoMarkReadOnReply: true,
+          hideTypingStatus: true,
+          pauseReelsWatchHistory: false,
+          anonymousLive: false,
+          strictLockMode: false,
+        },
+        focus: { hideReels: false, hideExplore: false, hideHomeFeed: false, panicBlur: false },
+        loopGuard: { enabled: false },
+      });
+    } else if (preset === 'recommended') {
+      update({
+        ghost: {
+          enabled: true,
+          hideStorySeen: true,
+          autoViewOnStoryLike: true,
+          hideDmSeen: true,
+          autoMarkReadOnReply: true,
+          hideTypingStatus: true,
+          pauseReelsWatchHistory: true,
+          anonymousLive: true,
+          disableScreenshotDetection: true,
+          strictLockMode: false,
+        },
+        loopGuard: { enabled: true, reelThreshold: 5 },
+        downloads: { bundleCarouselAsZip: true, preferPhotoForMusicStories: true },
+        ux: { videoControlsEnabled: true, loopStories: true, exactDatesEnabled: true },
+        vault: { enabled: true, trackOwnStoryViewers: true, showInlineViewerTimes: true, trackLikeChanges: true },
+      });
+    } else {
+      update({
+        ghost: {
+          enabled: true,
+          hideStorySeen: true,
+          autoViewOnStoryLike: true,
+          hideDmSeen: true,
+          autoMarkReadOnReply: true,
+          hideTypingStatus: true,
+          pauseReelsWatchHistory: true,
+          anonymousLive: true,
+          disableScreenshotDetection: true,
+          strictLockMode: true,
+        },
+        focus: { hideReels: true, hideExplore: true, hideSuggested: true },
+        loopGuard: { enabled: true, reelThreshold: 3 },
+        downloads: { bundleCarouselAsZip: true, preferPhotoForMusicStories: true, autoSaveStories: true },
+        vault: { enabled: true, trackOwnStoryViewers: true, showInlineViewerTimes: true, trackLikeChanges: true, cacheMediaLocally: true },
+      });
+    }
+  };
+
   const theme: NistaTheme = settings.focus.theme || (settings.focus.oledDark ? 'royal-black' : 'royal-dark');
-  const isLight = theme === 'cream-white';
-  const bg = theme === 'royal-black' ? '#000000' : isLight ? '#f7f4ee' : '#0e0e11';
-  const fg = isLight ? '#141414' : '#f5f5f7';
-  const muted = isLight ? '#6b665f' : '#8e8e96';
-  const border = isLight ? '#dfd9ce' : 'rgba(255,255,255,0.09)';
-  const accentBg = isLight ? '#141414' : '#ffffff';
-  const accentFg = isLight ? '#f7f4ee' : '#000000';
+  const p = getPalette(theme);
   const counts = countActiveFeatures(settings);
+  const focusOn = settings.focus.hideReels || settings.focus.hideExplore || settings.focus.hideHomeFeed;
 
   const cycleTheme = () => {
     const next = THEME_ORDER[(THEME_ORDER.indexOf(theme) + 1) % THEME_ORDER.length] ?? 'royal-dark';
     update({ focus: { theme: next } });
   };
 
-  const Row: React.FC<{ label: string; desc: string; checked: boolean; onToggle: () => void }> = ({
+  const Row: React.FC<{ label: string; checked: boolean; onToggle: () => void }> = ({
     label,
-    desc,
     checked,
     onToggle,
   }) => (
-    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 0', borderBottom: `1px solid ${border}` }}>
-      <div>
-        <div style={{ fontSize: 12, fontWeight: 600 }}>{label}</div>
-        <div style={{ fontSize: 10, color: muted }}>{desc}</div>
-      </div>
+    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '7px 0', borderBottom: `1px solid ${p.border}` }}>
+      <span style={{ fontSize: 12, fontWeight: 600 }}>{label}</span>
       <button
         type="button"
         onClick={onToggle}
@@ -59,8 +204,8 @@ export const Popup: React.FC = () => {
           width: 36,
           height: 20,
           borderRadius: 999,
-          border: `1px solid ${checked ? accentBg : border}`,
-          background: checked ? accentBg : 'transparent',
+          border: `1px solid ${checked ? p.accentBg : p.border}`,
+          background: checked ? p.accentBg : 'transparent',
           position: 'relative',
           cursor: 'pointer',
           padding: 0,
@@ -74,7 +219,7 @@ export const Popup: React.FC = () => {
             width: 14,
             height: 14,
             borderRadius: 999,
-            background: checked ? accentFg : muted,
+            background: checked ? p.accentFg : p.muted,
             transition: 'left 0.14s ease',
           }}
         />
@@ -86,33 +231,38 @@ export const Popup: React.FC = () => {
     <div
       style={{
         padding: 14,
-        fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
-        background: bg,
-        color: fg,
-        transition: 'background 0.2s ease, color 0.2s ease',
+        fontFamily:
+          theme === 'coral-light' || theme === 'coral-dark'
+            ? '"Space Grotesk", system-ui, sans-serif'
+            : '-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+        background: onInstagram ? p.bg : '#101012',
+        color: onInstagram ? p.fg : '#9ca3af',
+        opacity: onInstagram ? 1 : 0.78,
+        transition: 'background 0.2s ease, color 0.2s ease, opacity 0.2s ease',
       }}
     >
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
+      {/* Header */}
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <div
             style={{
               width: 30,
               height: 30,
               borderRadius: 8,
-              background: settings.ghost.enabled ? accentBg : 'transparent',
-              border: `1px solid ${border}`,
+              background: onInstagram && settings.ghost.enabled ? p.accentBg : 'transparent',
+              border: `1px solid ${p.border}`,
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              color: settings.ghost.enabled ? accentFg : muted,
+              color: onInstagram && settings.ghost.enabled ? p.accentFg : p.muted,
             }}
           >
             <Ghost size={16} />
           </div>
           <div>
             <div style={{ fontWeight: 700, fontSize: 14 }}>Nista</div>
-            <div style={{ fontSize: 10, color: muted }}>
-              {counts.active}/{counts.total} features active
+            <div style={{ fontSize: 10, color: onInstagram ? p.muted : '#6b7280' }}>
+              {onInstagram ? `${counts.active}/${counts.total} active` : 'Idle · Instagram only'}
             </div>
           </div>
         </div>
@@ -120,11 +270,11 @@ export const Popup: React.FC = () => {
           type="button"
           onClick={() => update({ ghost: { enabled: !settings.ghost.enabled } })}
           style={{
-            padding: '5px 11px',
-            borderRadius: 8,
-            border: `1px solid ${settings.ghost.enabled ? accentBg : border}`,
-            background: settings.ghost.enabled ? accentBg : 'transparent',
-            color: settings.ghost.enabled ? accentFg : fg,
+            padding: '5px 12px',
+            borderRadius: p.pillRadius,
+            border: `1px solid ${settings.ghost.enabled ? p.accentBg : p.border}`,
+            background: settings.ghost.enabled ? p.accentBg : 'transparent',
+            color: settings.ghost.enabled ? p.accentFg : p.fg,
             fontWeight: 700,
             fontSize: 11,
             cursor: 'pointer',
@@ -134,14 +284,60 @@ export const Popup: React.FC = () => {
         </button>
       </div>
 
-      <Row label="Anonymous Stories" desc="Eye button sends manual view" checked={settings.ghost.hideStorySeen} onToggle={() => update({ ghost: { hideStorySeen: !settings.ghost.hideStorySeen } })} />
-      <Row label="Auto-View on Like" desc="Liking a story registers your view" checked={settings.ghost.autoViewOnStoryLike} onToggle={() => update({ ghost: { autoViewOnStoryLike: !settings.ghost.autoViewOnStoryLike } })} />
-      <Row label="Anonymous DMs" desc="Auto-mark read after reply" checked={settings.ghost.hideDmSeen} onToggle={() => update({ ghost: { hideDmSeen: !settings.ghost.hideDmSeen } })} />
-      <Row label="Disable Typing" desc="Hide typing indicator" checked={settings.ghost.hideTypingStatus} onToggle={() => update({ ghost: { hideTypingStatus: !settings.ghost.hideTypingStatus } })} />
-      <Row label="Reel Loop Guard" desc={`Alert after ${settings.loopGuard.reelThreshold} reels`} checked={settings.loopGuard.enabled} onToggle={() => update({ loopGuard: { enabled: !settings.loopGuard.enabled } })} />
-      <Row label="Hover Video Controls" desc="Seek slider, Repost, Pin & Download" checked={settings.ux.videoControlsEnabled} onToggle={() => update({ ux: { videoControlsEnabled: !settings.ux.videoControlsEnabled } })} />
-      <Row label="Show IG Sidebar" desc="Keep Instagram's native left nav visible" checked={settings.ux.showInstagramSidebar} onToggle={() => update({ ux: { showInstagramSidebar: !settings.ux.showInstagramSidebar } })} />
+      {/* Mode Presets: Basic / Recommended / Advanced */}
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(3, 1fr)',
+          gap: 5,
+          marginBottom: 10,
+          padding: 4,
+          borderRadius: 10,
+          border: `1px solid ${p.border}`,
+          background: onInstagram ? p.card : '#161618',
+        }}
+      >
+        {(['basic', 'recommended', 'advanced'] as const).map((preset) => (
+          <button
+            key={preset}
+            type="button"
+            onClick={() => applyPreset(preset)}
+            style={{
+              padding: '5px 4px',
+              borderRadius: 7,
+              border: 'none',
+              background: preset === 'recommended' ? p.accentBg : 'transparent',
+              color: preset === 'recommended' ? p.accentFg : p.fg,
+              fontSize: 10,
+              fontWeight: 700,
+              textTransform: 'capitalize',
+              cursor: 'pointer',
+            }}
+          >
+            {preset}
+          </button>
+        ))}
+      </div>
 
+      {/* Basic Controls */}
+      <Row label="Anonymous Stories" checked={settings.ghost.hideStorySeen} onToggle={() => update({ ghost: { hideStorySeen: !settings.ghost.hideStorySeen } })} />
+      <Row label="Anonymous DMs" checked={settings.ghost.hideDmSeen} onToggle={() => update({ ghost: { hideDmSeen: !settings.ghost.hideDmSeen } })} />
+      <Row label="Disable Typing" checked={settings.ghost.hideTypingStatus} onToggle={() => update({ ghost: { hideTypingStatus: !settings.ghost.hideTypingStatus } })} />
+      <Row
+        label="Focus Mode"
+        checked={focusOn}
+        onToggle={() =>
+          update({
+            focus: {
+              hideReels: !focusOn,
+              hideExplore: !focusOn,
+              hideSuggested: !focusOn,
+            },
+          })
+        }
+      />
+
+      {/* Quick Action Bar */}
       <div style={{ display: 'flex', gap: 6, marginTop: 12 }}>
         <button
           type="button"
@@ -153,16 +349,41 @@ export const Popup: React.FC = () => {
             justifyContent: 'center',
             gap: 4,
             padding: '7px 6px',
-            borderRadius: 8,
-            border: `1px solid ${border}`,
-            background: settings.focus.panicBlur ? accentBg : 'transparent',
-            color: settings.focus.panicBlur ? accentFg : fg,
+            borderRadius: p.pillRadius,
+            border: `1px solid ${p.border}`,
+            background: settings.focus.panicBlur ? p.accentBg : 'transparent',
+            color: settings.focus.panicBlur ? p.accentFg : p.fg,
             fontSize: 11,
             fontWeight: 600,
             cursor: 'pointer',
           }}
         >
           <EyeOff size={13} /> Blur
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            update({
+              focus: { hideReels: !focusOn, hideExplore: !focusOn, hideSuggested: !focusOn },
+            })
+          }
+          style={{
+            flex: 1,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 4,
+            padding: '7px 6px',
+            borderRadius: p.pillRadius,
+            border: `1px solid ${p.border}`,
+            background: focusOn ? p.accentBg : 'transparent',
+            color: focusOn ? p.accentFg : p.fg,
+            fontSize: 11,
+            fontWeight: 600,
+            cursor: 'pointer',
+          }}
+        >
+          <Focus size={13} /> Focus
         </button>
         <button
           type="button"
@@ -174,41 +395,43 @@ export const Popup: React.FC = () => {
             justifyContent: 'center',
             gap: 4,
             padding: '7px 6px',
-            borderRadius: 8,
-            border: `1px solid ${border}`,
+            borderRadius: p.pillRadius,
+            border: `1px solid ${p.border}`,
             background: 'transparent',
-            color: fg,
+            color: p.fg,
             fontSize: 11,
             fontWeight: 600,
             cursor: 'pointer',
           }}
         >
-          {isLight ? <Sun size={13} /> : <Moon size={13} />} {THEME_NAMES[theme]}
-        </button>
-        <button
-          type="button"
-          onClick={() => chrome.tabs.create({ url: 'https://www.instagram.com/' })}
-          style={{
-            flex: 1.1,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: 4,
-            padding: '7px 6px',
-            borderRadius: 8,
-            border: `1px solid ${accentBg}`,
-            background: accentBg,
-            color: accentFg,
-            fontSize: 11,
-            fontWeight: 700,
-            cursor: 'pointer',
-          }}
-        >
-          <ExternalLink size={13} /> IG
+          {p.isLight ? <Sun size={13} /> : <Moon size={13} />} {THEME_NAMES[theme]}
         </button>
       </div>
 
-      <div style={{ marginTop: 10, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 5, fontSize: 10, color: muted }}>
+      <button
+        type="button"
+        onClick={() => chrome.tabs.create({ url: 'https://www.instagram.com/' })}
+        style={{
+          marginTop: 8,
+          width: '100%',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          gap: 5,
+          padding: '8px 10px',
+          borderRadius: p.pillRadius,
+          border: `1px solid ${p.accentBg}`,
+          background: p.accentBg,
+          color: p.accentFg,
+          fontSize: 11.5,
+          fontWeight: 700,
+          cursor: 'pointer',
+        }}
+      >
+        <ExternalLink size={13} /> Open Instagram
+      </button>
+
+      <div style={{ marginTop: 9, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 5, fontSize: 10, color: p.muted }}>
         <ShieldCheck size={11} /> Local-first · Chrome & Brave
       </div>
     </div>
