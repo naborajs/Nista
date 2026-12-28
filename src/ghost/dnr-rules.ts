@@ -40,6 +40,10 @@ export async function syncDnrRules(
     });
   }
 
+  // Note: /logging_client_events and /api/v1/ads/track are intentionally handled in MAIN world
+  // with synthetic 200 OK responses instead of DNR BLOCK. Network-level ERR_BLOCKED_BY_CLIENT
+  // causes Instagram's Falco/Comet logger to retry continuously and spam errors on profile loads.
+  // Their rule IDs remain in ALL_MANAGED_RULE_IDS so any stale session rules are cleared on sync.
   if (ghost.enabled && ghost.pauseReelsWatchHistory) {
     addRules.push({
       id: RULE_ID_REELS_WATCH,
@@ -47,32 +51,6 @@ export async function syncDnrRules(
       action: { type: chrome.declarativeNetRequest.RuleActionType.BLOCK },
       condition: {
         urlFilter: '||instagram.com/api/v1/clips/write_seen_state',
-        resourceTypes: [
-          chrome.declarativeNetRequest.ResourceType.XMLHTTPREQUEST,
-          chrome.declarativeNetRequest.ResourceType.PING,
-          chrome.declarativeNetRequest.ResourceType.OTHER,
-        ],
-      },
-    });
-    addRules.push({
-      id: RULE_ID_REELS_LOGGING,
-      priority: 1,
-      action: { type: chrome.declarativeNetRequest.RuleActionType.BLOCK },
-      condition: {
-        urlFilter: '||instagram.com/logging_client_events',
-        resourceTypes: [
-          chrome.declarativeNetRequest.ResourceType.XMLHTTPREQUEST,
-          chrome.declarativeNetRequest.ResourceType.PING,
-          chrome.declarativeNetRequest.ResourceType.OTHER,
-        ],
-      },
-    });
-    addRules.push({
-      id: RULE_ID_FALCO,
-      priority: 1,
-      action: { type: chrome.declarativeNetRequest.RuleActionType.BLOCK },
-      condition: {
-        urlFilter: '||instagram.com/api/v1/ads/track',
         resourceTypes: [
           chrome.declarativeNetRequest.ResourceType.XMLHTTPREQUEST,
           chrome.declarativeNetRequest.ResourceType.PING,

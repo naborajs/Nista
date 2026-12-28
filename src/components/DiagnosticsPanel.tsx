@@ -22,14 +22,14 @@ const StatusChip: React.FC<{ label: string; ok: boolean }> = ({ label, ok }) => 
       display: 'flex',
       alignItems: 'center',
       justifyContent: 'space-between',
-      borderColor: ok ? 'rgba(255,255,255,0.2)' : 'rgba(244,63,94,0.45)',
+      borderColor: ok ? 'var(--n-border-strong)' : 'var(--n-danger)',
     }}
   >
     <span style={{ fontSize: 12, fontWeight: 600 }}>{label}</span>
     {ok ? (
-      <CheckCircle2 size={15} color="#ffffff" />
+      <CheckCircle2 size={15} style={{ color: 'var(--n-text)' }} />
     ) : (
-      <AlertTriangle size={15} color="#fb7185" />
+      <AlertTriangle size={15} style={{ color: 'var(--n-danger)' }} />
     )}
   </div>
 );
@@ -59,16 +59,18 @@ export const DiagnosticsPanel: React.FC<Props> = ({
 
   return (
     <div className="nista-drawer-backdrop" onClick={onClose}>
-      <div className="nista-modal" onClick={(e) => e.stopPropagation()}>
+      <div className="nista-modal nista-terminal-modal" onClick={(e) => e.stopPropagation()}>
         <div className="nista-modal-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             {ghostSettings.enabled ? (
-              <ShieldCheck size={20} color="#ffffff" />
+              <ShieldCheck size={20} style={{ color: 'var(--n-text)' }} />
             ) : (
-              <ShieldAlert size={20} color="#a1a1aa" />
+              <ShieldAlert size={20} style={{ color: 'var(--n-muted)' }} />
             )}
             <div>
-              <div style={{ fontWeight: 700, fontSize: 15 }}>Ghost Shield Diagnostics</div>
+              <div style={{ fontWeight: 700, fontSize: 13, letterSpacing: '0.06em' }}>
+                &gt; NISTA / DIAGNOSTICS
+              </div>
               <div className="nista-muted">
                 Live health check across browser + runtime interception layers
               </div>
@@ -107,12 +109,16 @@ export const DiagnosticsPanel: React.FC<Props> = ({
           {h.unknownWsWarnings > 0 && (
             <div
               className="nista-card"
-              style={{ borderColor: 'rgba(245,158,11,0.55)', background: 'rgba(245,158,11,0.1)', marginBottom: 12 }}
+              style={{
+                borderColor: 'var(--n-warn-border)',
+                background: 'var(--n-warn-bg)',
+                marginBottom: 12,
+              }}
             >
-              <strong style={{ color: '#fde68a' }}>
+              <strong style={{ color: 'var(--n-warn-text)' }}>
                 {h.unknownWsWarnings} unrecognized WebSocket mutation{h.unknownWsWarnings > 1 ? 's' : ''} detected.
               </strong>
-              <div className="nista-muted" style={{ color: '#fef3c7', marginTop: 3 }}>
+              <div className="nista-muted" style={{ color: 'var(--n-warn-text)', opacity: 0.9, marginTop: 3 }}>
                 Instagram may have updated its DM read-receipt schema. Enable Strict Lock Mode and re-verify with a 2-account test before trusting DM Ghost on sensitive chats.
               </div>
             </div>
@@ -138,19 +144,25 @@ export const DiagnosticsPanel: React.FC<Props> = ({
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 8, marginBottom: 14 }}>
             <div className="nista-card" style={{ marginBottom: 0 }}>
               <div className="nista-muted">Story Seen</div>
-              <div style={{ fontSize: 18, fontWeight: 700, color: '#ffffff' }}>{stats.byCategory.story_seen}</div>
+              <div style={{ fontSize: 18, fontWeight: 700, color: 'var(--n-text)', fontVariantNumeric: 'tabular-nums' }}>
+                {stats.byCategory.story_seen}
+              </div>
             </div>
             <div className="nista-card" style={{ marginBottom: 0 }}>
               <div className="nista-muted">DM Receipts</div>
-              <div style={{ fontSize: 18, fontWeight: 700, color: '#ffffff' }}>{stats.byCategory.dm_seen}</div>
+              <div style={{ fontSize: 18, fontWeight: 700, color: 'var(--n-text)', fontVariantNumeric: 'tabular-nums' }}>
+                {stats.byCategory.dm_seen}
+              </div>
             </div>
             <div className="nista-card" style={{ marginBottom: 0 }}>
               <div className="nista-muted">Typing</div>
-              <div style={{ fontSize: 18, fontWeight: 700, color: '#ffffff' }}>{stats.byCategory.typing}</div>
+              <div style={{ fontSize: 18, fontWeight: 700, color: 'var(--n-text)', fontVariantNumeric: 'tabular-nums' }}>
+                {stats.byCategory.typing}
+              </div>
             </div>
             <div className="nista-card" style={{ marginBottom: 0 }}>
               <div className="nista-muted">Reels / Live</div>
-              <div style={{ fontSize: 18, fontWeight: 700, color: '#ffffff' }}>
+              <div style={{ fontSize: 18, fontWeight: 700, color: 'var(--n-text)', fontVariantNumeric: 'tabular-nums' }}>
                 {stats.byCategory.reels_watch + stats.byCategory.live_heartbeat}
               </div>
             </div>
@@ -173,7 +185,7 @@ export const DiagnosticsPanel: React.FC<Props> = ({
                 <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
                   <div>
                     <span
-                      className={`nista-badge ${ev.action === 'blocked' ? 'emerald' : ev.action === 'warning' ? 'danger' : ''}`}
+                      className={`nista-badge ${ev.action === 'blocked' ? 'solid' : ev.action === 'warning' ? 'danger' : ''}`}
                       style={{ marginRight: 6 }}
                     >
                       {ev.action}

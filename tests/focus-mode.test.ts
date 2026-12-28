@@ -70,7 +70,65 @@ describe('buildPageStylesCss — Chat-safe Panic Blur & IG sidebar visibility', 
       makeUx({ sidebarEnabled: true, showInstagramSidebar: false, sidebarWidth: 260, sidebarCollapsed: true }),
       '/',
     );
-    assert.match(collapsedCss, /\[data-nista-ig-drawer="1"\]\s*\{\s*left:\s*60px\s*!important;/);
+    assert.match(collapsedCss, /\[data-nista-ig-drawer="1"\]\s*\{\s*left:\s*64px\s*!important;/);
+
+    // Pure CSS builder must work without document/window for coral themes too
+    const coralLightCss = buildPageStylesCss(makeFocus({ theme: 'coral-light' }), makeUx(), '/');
+    assert.ok(coralLightCss.includes('#fcfcfc'));
+    assert.ok(coralLightCss.includes('.nista-add-story-top-wrap'));
+    assert.ok(coralLightCss.includes('.nista-add-story-top-ring'));
+    assert.ok(coralLightCss.includes('#2a373a'));
+    assert.ok(coralLightCss.includes('#ff4f64'));
+    assert.ok(coralLightCss.includes('.nista-hover-circle-btn[data-active="1"] svg'));
+    assert.ok(coralLightCss.includes('.nista-viewer-time.unliked'));
+    assert.match(coralLightCss, /\.nista-inline-btn:hover\s*\{\s*background:\s*transparent\s*!important;/);
+    const coralDarkCss = buildPageStylesCss(makeFocus({ theme: 'coral-dark' }), makeUx(), '/');
+    assert.ok(coralDarkCss.includes('#0f1111'));
+    assert.ok(coralDarkCss.includes('#2b2d2d'));
+  });
+
+  it('keeps Panic Blur chat-safe across all 5 themes and resets IG nav width variables cleanly', () => {
+    const themes: FocusSettings['theme'][] = [
+      'royal-dark',
+      'royal-black',
+      'cream-white',
+      'coral-light',
+      'coral-dark',
+    ];
+    for (const theme of themes) {
+      const dmCss = buildPageStylesCss(makeFocus({ theme, panicBlur: true }), makeUx(), '/direct/t/12345/');
+      assert.doesNotMatch(dmCss, /(?:^|[^-])filter:\s*blur\(/i, `DM route must not blur on ${theme}`);
+      assert.match(dmCss, /\[data-nista-dm-safe="1"\][\s\S]*filter:\s*none\s*!important/);
+
+      const feedCss = buildPageStylesCss(
+        makeFocus({ theme, panicBlur: true }),
+        makeUx({ sidebarEnabled: true, showInstagramSidebar: false }),
+        '/',
+      );
+      assert.match(feedCss, /--nav-narrow-width:\s*0px\s*!important;/);
+      assert.match(feedCss, /--nav-medium-width:\s*0px\s*!important;/);
+      assert.match(feedCss, /--nav-wide-width:\s*0px\s*!important;/);
+      assert.match(feedCss, /\[data-nista-ig-sidebar="1"\][\s\S]*border:\s*none\s*!important;/);
+    }
+  });
+
+  it('protects active dark hover icons and viewer timestamps on cream-white light theme', () => {
+    const creamCss = buildPageStylesCss(makeFocus({ theme: 'cream-white' }), makeUx(), '/');
+    assert.ok(creamCss.includes('.nista-hover-circle-btn[data-active="1"] svg'));
+    assert.ok(creamCss.includes('.nista-story-eye-fallback svg'));
+    assert.ok(creamCss.includes('.nista-viewer-time.unliked'));
+    assert.ok(creamCss.includes('#e11d48'));
+  });
+
+  it('hides IG native sidebar on /direct/ and profile routes while leaving /stories/ untouched', () => {
+    const ux = makeUx({ sidebarEnabled: true, showInstagramSidebar: false, sidebarCollapsed: true });
+    for (const route of ['/', '/direct/t/999/', '/ruhanisharma94/']) {
+      const css = buildPageStylesCss(makeFocus(), ux, route);
+      assert.match(css, /\[data-nista-ig-sidebar="1"\]/, `Expected sidebar hide rule on ${route}`);
+      assert.match(css, /padding-left:\s*64px\s*!important;/, `Expected 64px offset on ${route}`);
+    }
+    const storyCss = buildPageStylesCss(makeFocus(), ux, '/stories/alice/123/');
+    assert.ok(!storyCss.includes('[data-nista-ig-sidebar="1"]'));
   });
 
   it('keeps IG native sidebar visible when showInstagramSidebar is true or sidebarEnabled is false', () => {

@@ -6,6 +6,7 @@ import { DownloadMenu } from '../components/DownloadMenu';
 import { DiagnosticsPanel } from '../components/DiagnosticsPanel';
 import { Lightbox, type LightboxPayload } from '../components/Lightbox';
 import { ProfileDownloadModal } from '../components/ProfileDownloadModal';
+import { ScheduleDmModal } from '../components/ScheduleDmModal';
 import { SettingsPanel } from '../components/SettingsPanel';
 import { Sidebar } from '../components/Sidebar';
 import { StoryStudioModal } from '../components/StoryStudioModal';
@@ -25,7 +26,7 @@ import { attachHoverControls } from '../features/hover-controls';
 import {
   downloadContextMedia,
   findNativeRepostButton,
-  resolveNonBlobMediaUrl,
+  resolveDirectMediaResult,
   togglePinForContext,
   type ActiveMediaContext,
 } from '../features/media-actions';
@@ -37,6 +38,8 @@ import {
 } from '../features/profile-downloader';
 import { emitIsoToMain, onMainToIso } from '../shared/bridge';
 import { createEmptyGhostStats, DEFAULT_SETTINGS, PROFILES_STORAGE_KEY, SETTINGS_STORAGE_KEY } from '../shared/constants';
+import { getActiveIgUserIdFromCookie } from '../shared/format';
+import { isExtAlive, safeSendBg } from '../shared/runtime';
 import type {
   BgMessage,
   GhostStats,
@@ -47,6 +50,7 @@ import {
   addStoryHistory,
   getPinnedCount,
   getVaultCounts,
+  hasMediaBlob,
   markMessagesDeleted,
   saveMediaBlobWithCap,
   upsertMediaMetaBatch,
@@ -65,7 +69,7 @@ function sendBg<
     count?: number;
   },
 >(msg: BgMessage): Promise<T> {
-  return chrome.runtime.sendMessage(msg) as Promise<T>;
+  return safeSendBg<T>(msg);
 }
 
 function detectProfileFromDom(): { username?: string; avatarUrl?: string } {
@@ -112,6 +116,7 @@ const NistaApp: React.FC = () => {
   const [vaultOpen, setVaultOpen] = useState<VaultTab | null>(null);
   const [storyStudioOpen, setStoryStudioOpen] = useState(false);
   const [profileDlUser, setProfileDlUser] = useState<string | null>(null);
+  const [scheduleDm, setScheduleDm] = useState<{ threadId: string; recipientName?: string } | null>(null);
   const [diagOpen, setDiagOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [lightbox, setLightbox] = useState<LightboxPayload | null>(null);
@@ -122,7 +127,10 @@ const NistaApp: React.FC = () => {
   settingsRef.current = settings;
   const loopGuardRef = useRef<ReelLoopGuard | null>(null);
   const toastTimerRef = useRef<number | null>(null);
-  const lastCapturedKeyRef = useRef<string>('');
+  const lastApiCapturedKeyRef = useRef<string>('');
+  const lastDomCapturedKeyRef = useRef<string>('');
+  const lastApiCapturedUserRef = useRef<string>('');
+  const lastBadgeStateRef = useRef<string>('');
 
   const theme = settings.focus.theme || (settings.focus.oledDark ? 'royal-black' : 'royal-dark');
 
@@ -165,8 +173,17 @@ const NistaApp: React.FC = () => {
     const source = hint.source || 'dom';
     const key = `${source}|${hint.username || ''}|${hint.avatarUrl || ''}`;
     if (!hint.username && !hint.avatarUrl) return;
-    if (lastCapturedKeyRef.current === key) return;
-    lastCapturedKeyRef.current = key;
+    if (source === 'api') {
+      if (lastApiCapturedKeyRef.current === key) return;
+      lastApiCapturedKeyRef.current = key;
+      if (hint.username && hint.avatarUrl) {
+        lastApiCapturedUserRef.current = hint.username.toLowerCase();
+      }
+    } else {
+      if (hint.username && lastApiCapturedUserRef.current === hint.username.toLowerCase()) return;
+      if (lastDomCapturedKeyRef.current === key) return;
+      lastDomCapturedKeyRef.current = key;
+    }
     const res = await sendBg<{ ok: boolean; profiles?: ProfileSummary[] }>({
       type: 'NISTA_PROFILES_AUTO_CAPTURE',
       username: hint.username,
@@ -216,6 +233,7 @@ const NistaApp: React.FC = () => {
         cat,
         settingsRef.current.downloads.bundleCarouselAsZip,
         reason,
+        settingsRef.current.downloads.preferPhotoForMusicStories,
       );
       if (res.ok) {
         await refreshCounts();
@@ -231,6 +249,18 @@ const NistaApp: React.FC = () => {
       showToast(err instanceof Error ? err.message : 'Download error', true);
     }
   };
+
+  useEffect(() => {
+    const sig = `${stats.blockedTotal}|${settings.ghost.enabled ? 1 : 0}`;
+    if (!isExtAlive()) return;
+    if (lastBadgeStateRef.current === sig) return;
+    lastBadgeStateRef.current = sig;
+    void safeSendBg({
+      type: 'NISTA_UPDATE_BADGE',
+      blockedCount: stats.blockedTotal,
+      ghostEnabled: settings.ghost.enabled,
+    });
+  }, [stats.blockedTotal, settings.ghost.enabled]);
 
   useEffect(() => {
     let disposed = false;
@@ -275,6 +305,13 @@ const NistaApp: React.FC = () => {
     };
     chrome.storage.onChanged.addListener(onStorage);
 
+    const onRuntimeMessage = (msg: { type?: string }) => {
+      if (msg?.type === 'NISTA_OPEN_SETTINGS_MODAL') {
+        setSettingsOpen(true);
+      }
+    };
+    chrome.runtime.onMessage.addListener(onRuntimeMessage);
+
     const onCountsChanged = () => {
       void refreshCounts();
     };
@@ -287,10 +324,55 @@ const NistaApp: React.FC = () => {
         showToast(detail.msg, Boolean(detail.isError));
       }
     };
+    const onToggleAutoSaveEvent = (e: Event) => {
+      const detail = (e as CustomEvent<{ username?: string; enabled?: boolean }>).detail;
+      if (!detail?.username) return;
+      const norm = detail.username.toLowerCase();
+      const enabled = Boolean(detail.enabled);
+      const cur = settingsRef.current.downloads.autoSaveStoryUsers;
+      const next = enabled
+        ? Array.from(new Set([...cur, norm]))
+        : cur.filter((u) => u !== norm);
+      const dlPatch = {
+        autoSaveStoryUsers: next,
+        ...(enabled ? { autoSaveStories: true } : {}),
+      };
+      void updateSettings({ downloads: dlPatch });
+      if (enabled) {
+        const nextSettings = {
+          ...settingsRef.current.downloads,
+          ...dlPatch,
+          autoSaveStoryUsers: [norm],
+        };
+        void checkAutoSaveStoriesForUsers(nextSettings, {
+          force: true,
+          onUpdateLastChecked: (nextMap) => {
+            void updateSettings({ downloads: { autoSaveLastChecked: nextMap } });
+          },
+        }).then((r) => {
+          if (r.saved > 0) {
+            showToast(`Auto-saved ${r.saved} live stor${r.saved === 1 ? 'y' : 'ies'} from @${norm}.`);
+          } else {
+            showToast(`Auto-save ON for @${norm} (no unsaved live stories right now — will save future stories).`);
+          }
+        });
+      } else {
+        showToast(`Stopped auto-saving stories from @${norm}.`);
+      }
+    };
+
+    const onOpenScheduleDm = (e: Event) => {
+      const detail = (e as CustomEvent<{ threadId?: string; recipientName?: string }>).detail;
+      if (detail?.threadId) {
+        setScheduleDm({ threadId: detail.threadId, recipientName: detail.recipientName });
+      }
+    };
 
     window.addEventListener('nista:counts-changed', onCountsChanged);
     window.addEventListener('nista:open-story-studio', onOpenStoryStudio);
     window.addEventListener('nista:toast', onCustomToast);
+    window.addEventListener('nista:toggle-autosave-user', onToggleAutoSaveEvent);
+    window.addEventListener('nista:open-schedule-dm', onOpenScheduleDm);
 
     const stopBridge = onMainToIso((payload) => {
       if (disposed) return;
@@ -303,11 +385,6 @@ const NistaApp: React.FC = () => {
             if (isBlock) {
               nextByCat[payload.event.category] = (nextByCat[payload.event.category] ?? 0) + 1;
             }
-            void chrome.runtime.sendMessage({
-              type: 'NISTA_UPDATE_BADGE',
-              blockedCount: nextTotal,
-              ghostEnabled: settingsRef.current.ghost.enabled,
-            });
             return {
               ...prev,
               blockedTotal: nextTotal,
@@ -326,12 +403,17 @@ const NistaApp: React.FC = () => {
         }
         case 'dm_messages': {
           if (!settingsRef.current.vault.enabled) break;
+          const ownerId = getActiveIgUserIdFromCookie();
+          const stamped = ownerId
+            ? payload.messages.map((m) => ({ ...m, ownerUserId: m.ownerUserId || ownerId }))
+            : payload.messages;
           void (async () => {
-            await upsertVaultMessages(payload.messages);
+            await upsertVaultMessages(stamped);
             if (settingsRef.current.vault.cacheMediaLocally) {
-              for (const m of payload.messages) {
+              for (const m of stamped) {
                 if (m.mediaUrl && (m.type === 'image' || m.type === 'voice')) {
                   try {
+                    if (await hasMediaBlob(m.messageId)) continue;
                     const r = await fetch(m.mediaUrl);
                     if (r.ok) {
                       const blob = await r.blob();
@@ -371,14 +453,21 @@ const NistaApp: React.FC = () => {
         }
         case 'story_seen_attempt': {
           if (settingsRef.current.vault.keepStoryGhostHistory) {
-            void addStoryHistory(payload.story);
+            const ownerId = getActiveIgUserIdFromCookie();
+            void addStoryHistory(
+              ownerId ? { ...payload.story, ownerUserId: payload.story.ownerUserId || ownerId } : payload.story,
+            );
           }
           break;
         }
         case 'story_viewers': {
           if (settingsRef.current.vault.trackOwnStoryViewers) {
+            const ownerId = getActiveIgUserIdFromCookie();
+            const stampedViewers = ownerId
+              ? payload.viewers.map((v) => ({ ...v, ownerUserId: v.ownerUserId || ownerId }))
+              : payload.viewers;
             void (async () => {
-              const res = await upsertStoryViewers(payload.storyId, payload.viewers);
+              const res = await upsertStoryViewers(payload.storyId, stampedViewers);
               if (res.added > 0) {
                 showToast(`Tracked ${res.added} new story viewer${res.added > 1 ? 's' : ''}.`);
               }
@@ -478,12 +567,14 @@ const NistaApp: React.FC = () => {
         showToast('Native repost unavailable here — saved media instead');
       },
       onOpenRawTab: (ctx) => {
-        const rawUrl = resolveNonBlobMediaUrl(ctx);
-        if (!rawUrl) {
-          showToast('Raw media URL unavailable (stream is blob-only)', true);
-          return;
-        }
-        void sendBg({ type: 'NISTA_OPEN_TAB', url: rawUrl });
+        void (async () => {
+          const res = await resolveDirectMediaResult(ctx);
+          if (!res.url) {
+            showToast(res.reason || 'Direct CDN link unavailable for this item.', true);
+            return;
+          }
+          await sendBg({ type: 'NISTA_OPEN_TAB', url: res.url });
+        })();
       },
       onOpenStoryStudio: () => {
         setStoryStudioOpen(true);
@@ -493,8 +584,9 @@ const NistaApp: React.FC = () => {
       },
     };
 
-    // Gentle periodic auto-save stories check (30m cooldown per tracked account)
-    const autoStoryTimer = window.setTimeout(() => {
+    // Immediate check on toggle + continuous periodic polling every 30m (stops cleanly on reload)
+    const runAutoStoryCheck = () => {
+      if (!isExtAlive()) return;
       void checkAutoSaveStoriesForUsers(settingsRef.current.downloads, {
         onUpdateLastChecked: (nextMap) => {
           void updateSettings({ downloads: { autoSaveLastChecked: nextMap } });
@@ -504,11 +596,17 @@ const NistaApp: React.FC = () => {
           showToast(`Auto-saved ${res.saved} new stor${res.saved === 1 ? 'y' : 'ies'}.`);
         }
       });
-    }, 5500);
+    };
+    const autoStoryTimer = window.setTimeout(runAutoStoryCheck, 5500);
+    const autoStoryInterval = window.setInterval(runAutoStoryCheck, 30 * 60 * 1000);
 
     const stopHoverCtrl = attachHoverControls(() => settingsRef.current, callbacks);
 
     const runDomPass = () => {
+      if (!isExtAlive()) {
+        window.clearInterval(domInterval);
+        return;
+      }
       const cur = settingsRef.current;
       applyPageStyles(cur.focus, cur.ux);
       enhanceExactDates(cur.ux);
@@ -545,25 +643,47 @@ const NistaApp: React.FC = () => {
 
     return () => {
       disposed = true;
-      chrome.storage.onChanged.removeListener(onStorage);
+      try {
+        chrome.storage.onChanged.removeListener(onStorage);
+        chrome.runtime.onMessage.removeListener(onRuntimeMessage);
+      } catch {
+        // ignore if context invalidated
+      }
       window.removeEventListener('nista:counts-changed', onCountsChanged);
       window.removeEventListener('nista:open-story-studio', onOpenStoryStudio);
       window.removeEventListener('nista:toast', onCustomToast);
+      window.removeEventListener('nista:toggle-autosave-user', onToggleAutoSaveEvent);
+      window.removeEventListener('nista:open-schedule-dm', onOpenScheduleDm);
       stopBridge();
       guard.stop();
       stopReelsCtrl();
       stopHoverCtrl();
       window.clearTimeout(autoStoryTimer);
+      window.clearInterval(autoStoryInterval);
       window.clearInterval(domInterval);
       window.removeEventListener('keydown', onKeyDown);
     };
   }, []);
 
   const navigateIg = (targetPath: string) => {
+    const onReels = /^\/reels?(?:\/|$)/i.test(location.pathname);
+    if (targetPath === '/' && onReels) {
+      // Stop playing Reel video/audio immediately and force a clean exit to Home
+      document.querySelectorAll('video').forEach((v) => {
+        try {
+          v.pause();
+          v.muted = true;
+        } catch {
+          // ignore
+        }
+      });
+      window.location.href = 'https://www.instagram.com/';
+      return;
+    }
     const existingLink = Array.from(document.querySelectorAll(`a[href="${targetPath}"]`)).find(
       (el) => !el.closest('#nista-shadow-root-host'),
     ) as HTMLAnchorElement | undefined;
-    if (existingLink) {
+    if (existingLink && !onReels) {
       existingLink.click();
       return;
     }
@@ -631,14 +751,45 @@ const NistaApp: React.FC = () => {
             const next = enabled
               ? Array.from(new Set([...cur, norm]))
               : cur.filter((u) => u !== norm);
-            void updateSettings({ downloads: { autoSaveStoryUsers: next } });
-            showToast(
-              enabled
-                ? `Auto-saving new stories from @${norm}.`
-                : `Stopped auto-saving stories from @${norm}.`,
-            );
+            const dlPatch = {
+              autoSaveStoryUsers: next,
+              ...(enabled ? { autoSaveStories: true } : {}),
+            };
+            void updateSettings({ downloads: dlPatch });
+            if (enabled) {
+              const nextSettings = {
+                ...settingsRef.current.downloads,
+                ...dlPatch,
+                autoSaveStoryUsers: [norm],
+              };
+              void checkAutoSaveStoriesForUsers(nextSettings, {
+                force: true,
+                onUpdateLastChecked: (nextMap) => {
+                  void updateSettings({ downloads: { autoSaveLastChecked: nextMap } });
+                },
+              }).then((r) => {
+                if (r.saved > 0) {
+                  showToast(`Auto-saved ${r.saved} live stor${r.saved === 1 ? 'y' : 'ies'} from @${norm}.`);
+                } else {
+                  showToast(`Auto-save ON for @${norm} (no unsaved live stories right now — will save future stories).`);
+                }
+              });
+            } else {
+              showToast(`Stopped auto-saving stories from @${norm}.`);
+            }
           }}
           onClose={() => setProfileDlUser(null)}
+          onToast={showToast}
+        />
+      )}
+
+      {scheduleDm && (
+        <ScheduleDmModal
+          threadId={scheduleDm.threadId}
+          recipientName={scheduleDm.recipientName}
+          use24h={settings.ux.exactDate24h}
+          timeZone={settings.ux.timeZone}
+          onClose={() => setScheduleDm(null)}
           onToast={showToast}
         />
       )}
@@ -647,6 +798,10 @@ const NistaApp: React.FC = () => {
         <VaultDrawer
           initialTab={vaultOpen}
           use24h={settings.ux.exactDate24h}
+          timeZone={settings.ux.timeZone}
+          trackLikeChanges={settings.vault.trackLikeChanges}
+          activeAccountId={profiles.find((p) => p.isActive)?.meta.id || getActiveIgUserIdFromCookie()}
+          activeUsername={profiles.find((p) => p.isActive)?.meta.username || activeHint.username}
           onClose={() => setVaultOpen(null)}
           onToast={showToast}
         />

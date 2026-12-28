@@ -16,8 +16,18 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { formatCompactDate, formatExactDate, guessExtension, makeId, sanitizeFilename, timeAgoShort } from '../shared/format';
+import {
+  formatBytes,
+  formatCompactDate,
+  formatExactDate,
+  guessExtension,
+  makeId,
+  sanitizeFilename,
+  timeAgoShort,
+} from '../shared/format';
+import { safeSendBg } from '../shared/runtime';
 import type {
+  AutoSavedStoryRecord,
   ContactNote,
   DownloadLogEntry,
   PinnedItem,
@@ -27,6 +37,7 @@ import type {
   VaultMessage,
 } from '../shared/types';
 import {
+  clearAutoSavedStories,
   clearPinnedItems,
   clearStoryHistory,
   clearStoryViewers,
@@ -35,8 +46,10 @@ import {
   deleteQuickReply,
   exportAllVaultData,
   getAllStoryViewers,
+  getAutoSavedStories,
   getContactNotes,
   getDeletedMessages,
+  getMediaBlob,
   getPinnedItems,
   getQuickReplies,
   getStoryHistory,
@@ -45,30 +58,131 @@ import {
   saveQuickReply,
 } from '../storage/db';
 
+const HelpTip: React.FC<{ text: string }> = ({ text }) => (
+  <span className="nista-help-wrap" tabIndex={0}>
+    <button type="button" className="nista-help-btn" aria-label={text}>?</button>
+    <span className="nista-help-tip">{text}</span>
+  </span>
+);
+
 export type VaultTab = 'pinned' | 'deleted' | 'viewers' | 'stories' | 'downloads' | 'replies';
 
 interface Props {
   initialTab?: VaultTab;
   use24h: boolean;
+  timeZone?: string;
+  trackLikeChanges?: boolean;
+  activeAccountId?: string;
+  activeUsername?: string;
   onClose: () => void;
   onToast: (msg: string, isError?: boolean) => void;
 }
 
+const CachedMediaPreview: React.FC<{ msg: VaultMessage }> = ({ msg }) => {
+  const [src, setSrc] = useState<string | null>(null);
+  const [checkedCache, setCheckedCache] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    let objectUrl: string | null = null;
+    setSrc(null);
+    setCheckedCache(false);
+
+    void getMediaBlob(msg.messageId)
+      .then((blob) => {
+        if (!active) return;
+        if (blob) {
+          objectUrl = URL.createObjectURL(blob);
+          setSrc(objectUrl);
+        } else if (msg.mediaUrl && /^https?:\/\//i.test(msg.mediaUrl)) {
+          setSrc(msg.mediaUrl);
+        }
+        setCheckedCache(true);
+      })
+      .catch(() => {
+        if (!active) return;
+        if (msg.mediaUrl && /^https?:\/\//i.test(msg.mediaUrl)) {
+          setSrc(msg.mediaUrl);
+        }
+        setCheckedCache(true);
+      });
+
+    return () => {
+      active = false;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [msg.messageId, msg.mediaUrl]);
+
+  if (!src) {
+    return checkedCache ? (
+      <div className="nista-muted" style={{ marginTop: 4 }}>
+        Media URL captured before unsend (cached copy unavailable).
+      </div>
+    ) : null;
+  }
+
+  if (msg.type === 'voice') {
+    return (
+      <audio
+        controls
+        src={src}
+        style={{ width: '100%', marginTop: 6, maxWidth: 320 }}
+      />
+    );
+  }
+  if (msg.type === 'video') {
+    return (
+      <video
+        controls
+        playsInline
+        src={src}
+        style={{ maxWidth: 260, maxHeight: 220, borderRadius: 6, marginTop: 6, display: 'block' }}
+      />
+    );
+  }
+  return (
+    <img
+      src={src}
+      alt="Cached unsent media"
+      style={{ maxWidth: 260, maxHeight: 220, borderRadius: 6, marginTop: 6, objectFit: 'cover', display: 'block' }}
+    />
+  );
+};
+
 export const VaultDrawer: React.FC<Props> = ({
   initialTab = 'deleted',
   use24h,
+  timeZone,
+  trackLikeChanges = true,
+  activeAccountId,
+  activeUsername,
   onClose,
   onToast,
 }) => {
   const [tab, setTab] = useState<VaultTab>(initialTab);
   const [search, setSearch] = useState('');
-  const [pinned, setPinned] = useState<PinnedItem[]>([]);
-  const [deleted, setDeleted] = useState<VaultMessage[]>([]);
-  const [viewers, setViewers] = useState<StoryViewerRecord[]>([]);
-  const [stories, setStories] = useState<StoryHistoryEntry[]>([]);
-  const [downloads, setDownloads] = useState<DownloadLogEntry[]>([]);
+  const [accountScope, setAccountScope] = useState<'active' | 'all'>(
+    activeAccountId ? 'active' : 'all',
+  );
+  const [selectedStoryId, setSelectedStoryId] = useState<string>('all');
+  const [viewerFilter, setViewerFilter] = useState<'all' | 'liked' | 'unliked'>('all');
+  const [allPinned, setPinned] = useState<PinnedItem[]>([]);
+  const [allDeleted, setDeleted] = useState<VaultMessage[]>([]);
+  const [allViewers, setViewers] = useState<StoryViewerRecord[]>([]);
+  const [allStories, setStories] = useState<StoryHistoryEntry[]>([]);
+  const [allDownloads, setDownloads] = useState<DownloadLogEntry[]>([]);
+  const [autoSaved, setAutoSaved] = useState<AutoSavedStoryRecord[]>([]);
   const [replies, setReplies] = useState<QuickReplyTemplate[]>([]);
   const [notes, setNotes] = useState<ContactNote[]>([]);
+
+  // Per-account isolation: filter by active ds_user_id by default so switching accounts never mixes data
+  const matchesAccount = (ownerUserId?: string) =>
+    accountScope === 'all' || !activeAccountId ? true : ownerUserId === activeAccountId;
+  const pinned = allPinned.filter((item) => matchesAccount(item.ownerUserId));
+  const deleted = allDeleted.filter((item) => matchesAccount(item.ownerUserId));
+  const viewers = allViewers.filter((item) => matchesAccount(item.ownerUserId));
+  const stories = allStories.filter((item) => matchesAccount(item.ownerUserId));
+  const downloads = allDownloads.filter((item) => matchesAccount(item.ownerUserId));
 
   const [newLabel, setNewLabel] = useState('');
   const [newText, setNewText] = useState('');
@@ -81,15 +195,16 @@ export const VaultDrawer: React.FC<Props> = ({
   }, [initialTab]);
 
   const refresh = async () => {
-    const [p, d, v, s, dlRes, r, n] = await Promise.all([
+    const [p, d, v, s, dlRes, autoList, r, n] = await Promise.all([
       getPinnedItems(),
       getDeletedMessages(),
       getAllStoryViewers(),
       getStoryHistory(),
-      chrome.runtime.sendMessage({ type: 'NISTA_GET_DOWNLOAD_LOG' }) as Promise<{
+      safeSendBg({ type: 'NISTA_GET_DOWNLOAD_LOG' }) as Promise<{
         ok: boolean;
         log?: DownloadLogEntry[];
       }>,
+      getAutoSavedStories(),
       getQuickReplies(),
       getContactNotes(),
     ]);
@@ -98,6 +213,7 @@ export const VaultDrawer: React.FC<Props> = ({
     setViewers(v);
     setStories(s);
     setDownloads(dlRes?.ok && dlRes.log ? dlRes.log : []);
+    setAutoSaved(autoList);
     setReplies(r);
     setNotes(n);
   };
@@ -115,7 +231,7 @@ export const VaultDrawer: React.FC<Props> = ({
 
   const handleExport = async () => {
     const data = await exportAllVaultData();
-    const dlRes = (await chrome.runtime.sendMessage({
+    const dlRes = (await safeSendBg({
       type: 'NISTA_GET_DOWNLOAD_LOG',
     })) as { ok: boolean; log?: DownloadLogEntry[] };
     const merged = {
@@ -156,9 +272,9 @@ export const VaultDrawer: React.FC<Props> = ({
     <div className="nista-drawer-backdrop" onClick={onClose}>
       <div className="nista-modal" style={{ height: '82vh' }} onClick={(e) => e.stopPropagation()}>
         <div className="nista-modal-header">
-          <div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <div style={{ fontWeight: 700, fontSize: 15 }}>Vault</div>
-            <div className="nista-muted">Unsent DMs, Story Viewer timestamps, Ghost history & downloads</div>
+            <HelpTip text="All saved data stays locally on this device. Switch between This Account and All Accounts below." />
           </div>
           <div style={{ display: 'flex', gap: 6 }}>
             <button type="button" className="nista-btn" onClick={() => void handleExport()}>
@@ -198,6 +314,41 @@ export const VaultDrawer: React.FC<Props> = ({
         </div>
 
         <div className="nista-modal-body">
+          {activeAccountId && (
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 10 }}>
+              <div style={{ display: 'inline-flex', gap: 5 }}>
+                <button
+                  type="button"
+                  className={`nista-tab ${accountScope === 'active' ? 'active' : ''}`}
+                  style={{ fontSize: 11, padding: '3px 9px' }}
+                  onClick={() => {
+                    setAccountScope('active');
+                    setSelectedStoryId('all');
+                  }}
+                >
+                  This Account{activeUsername ? ` (@${activeUsername})` : ''}
+                </button>
+                <button
+                  type="button"
+                  className={`nista-tab ${accountScope === 'all' ? 'active' : ''}`}
+                  style={{ fontSize: 11, padding: '3px 9px' }}
+                  onClick={() => {
+                    setAccountScope('all');
+                    setSelectedStoryId('all');
+                  }}
+                >
+                  All Accounts
+                </button>
+              </div>
+              {accountScope === 'active' &&
+                allViewers.length > viewers.length &&
+                tab === 'viewers' && (
+                  <span className="nista-muted" style={{ fontSize: 10.5 }}>
+                    {allViewers.length - viewers.length} hidden from other accounts
+                  </span>
+                )}
+            </div>
+          )}
           {tab !== 'replies' && (
             <div style={{ position: 'relative', marginBottom: 12 }}>
               <Search size={13} style={{ position: 'absolute', left: 10, top: 9, color: 'var(--n-muted)' }} />
@@ -214,7 +365,10 @@ export const VaultDrawer: React.FC<Props> = ({
           {tab === 'pinned' && (
             <>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-                <div className="nista-muted">Posts, Reels, and Stories you pinned locally in Nista.</div>
+                <div style={{ display: 'inline-flex', alignItems: 'center', fontWeight: 600, fontSize: 12 }}>
+                  <span>Pinned</span>
+                  <HelpTip text="Posts, Reels, and Stories you bookmarked locally." />
+                </div>
                 {pinned.length > 0 && (
                   <button
                     type="button"
@@ -288,7 +442,7 @@ export const VaultDrawer: React.FC<Props> = ({
                             type="button"
                             className="nista-btn"
                             style={{ padding: '5px 9px' }}
-                            onClick={() => chrome.runtime.sendMessage({ type: 'NISTA_OPEN_TAB', url: p.postUrl })}
+                            onClick={() => safeSendBg({ type: 'NISTA_OPEN_TAB', url: p.postUrl })}
                             title="Open permalink"
                           >
                             <ExternalLink size={12} /> Open
@@ -301,7 +455,7 @@ export const VaultDrawer: React.FC<Props> = ({
                               onClick={async () => {
                                 const mediaType = p.kind === 'reel' ? 'video' : 'image';
                                 const ext = guessExtension(p.mediaUrl!, mediaType);
-                                const res = (await chrome.runtime.sendMessage({
+                                const res = (await safeSendBg({
                                   type: 'NISTA_DOWNLOAD_SINGLE',
                                   payload: {
                                     url: p.mediaUrl!,
@@ -345,34 +499,160 @@ export const VaultDrawer: React.FC<Props> = ({
             </>
           )}
 
-          {tab === 'viewers' && (
-            <>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, gap: 10 }}>
-                <div className="nista-muted">
-                  Instagram doesn&apos;t expose exact server-side watch times, so Nista logs the <b>first-detected timestamp</b> each time you open your Story viewers list.
+          {tab === 'viewers' && (() => {
+            // Group remembered viewer records by Story ID (newest story first)
+            const storyGroupsMap = new Map<string, { storyId: string; count: number; likes: number; unlikes: number; latestAt: number; firstAt: number }>();
+            for (const rec of viewers) {
+              const g = storyGroupsMap.get(rec.storyId) || {
+                storyId: rec.storyId,
+                count: 0,
+                likes: 0,
+                unlikes: 0,
+                latestAt: 0,
+                firstAt: rec.firstDetectedAt,
+              };
+              g.count += 1;
+              if (rec.liked) g.likes += 1;
+              if (trackLikeChanges && !rec.liked && rec.unlikedAt) g.unlikes += 1;
+              if (rec.firstDetectedAt > g.latestAt) g.latestAt = rec.firstDetectedAt;
+              if (rec.firstDetectedAt < g.firstAt) g.firstAt = rec.firstDetectedAt;
+              storyGroupsMap.set(rec.storyId, g);
+            }
+            const storyGroups = Array.from(storyGroupsMap.values()).sort((a, b) => b.latestAt - a.latestAt);
+            const activeStoryViewers =
+              selectedStoryId === 'all'
+                ? viewers
+                : viewers.filter((v) => v.storyId === selectedStoryId);
+
+            const likedTotal = activeStoryViewers.filter((v) => v.liked).length;
+            const unlikedTotal = activeStoryViewers.filter((v) => trackLikeChanges && !v.liked && v.unlikedAt).length;
+            const earliestAt = activeStoryViewers.reduce(
+              (min, v) => (v.firstDetectedAt < min ? v.firstDetectedAt : min),
+              activeStoryViewers[0]?.firstDetectedAt ?? 0,
+            );
+
+            const filtered = activeStoryViewers.filter((v) => {
+              if (viewerFilter === 'liked' && !v.liked) return false;
+              if (viewerFilter === 'unliked' && !(trackLikeChanges && !v.liked && v.unlikedAt)) return false;
+              if (!q) return true;
+              return v.username.toLowerCase().includes(q) || (v.fullName || '').toLowerCase().includes(q);
+            });
+
+            return (
+              <>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, gap: 8 }}>
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600, fontSize: 12 }}>
+                    <span>Story Analytics</span>
+                    <span className="nista-help-wrap" tabIndex={0}>
+                      <button type="button" className="nista-help-btn" aria-label="About Story Viewers">?</button>
+                      <span className="nista-help-tip">
+                        Instagram hides exact server watch times, so Nista logs the first time each viewer appears when you open Viewers. All past stories remain saved locally.
+                      </span>
+                    </span>
+                  </div>
+                  {viewers.length > 0 && (
+                    <button
+                      type="button"
+                      className="nista-btn danger"
+                      onClick={async () => {
+                        await clearStoryViewers();
+                        setSelectedStoryId('all');
+                        await refresh();
+                        onToast('Cleared Story Viewers log.');
+                      }}
+                    >
+                      <Trash2 size={12} /> Clear
+                    </button>
+                  )}
                 </div>
-                {viewers.length > 0 && (
-                  <button
-                    type="button"
-                    className="nista-btn danger"
-                    onClick={async () => {
-                      await clearStoryViewers();
-                      await refresh();
-                      onToast('Cleared Story Viewers log.');
+
+                {/* Story Selector Pills (remembers every past story) */}
+                {storyGroups.length > 0 && (
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 10 }}>
+                    <button
+                      type="button"
+                      className={`nista-tab ${selectedStoryId === 'all' ? 'active' : ''}`}
+                      style={{ fontSize: 11, padding: '4px 9px' }}
+                      onClick={() => setSelectedStoryId('all')}
+                    >
+                      All Stories ({viewers.length})
+                    </button>
+                    {storyGroups.map((g) => (
+                      <button
+                        key={g.storyId}
+                        type="button"
+                        className={`nista-tab ${selectedStoryId === g.storyId ? 'active' : ''}`}
+                        style={{ fontSize: 11, padding: '4px 9px' }}
+                        onClick={() => setSelectedStoryId(g.storyId)}
+                      >
+                        #{g.storyId.slice(-6)} · {g.count}v {g.likes > 0 ? `· ${g.likes}♥` : ''}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {/* Compact Stats Strip */}
+                {activeStoryViewers.length > 0 && (
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
+                      gap: 6,
+                      marginBottom: 10,
                     }}
                   >
-                    <Trash2 size={12} /> Clear
-                  </button>
+                    <div className="nista-stat-box">
+                      <div className="nista-stat-k">Views</div>
+                      <div className="nista-stat-v">{activeStoryViewers.length}</div>
+                    </div>
+                    <div className="nista-stat-box">
+                      <div className="nista-stat-k">Likes</div>
+                      <div className="nista-stat-v">{likedTotal}</div>
+                    </div>
+                    <div className="nista-stat-box">
+                      <div className="nista-stat-k">Unliked</div>
+                      <div className="nista-stat-v">{unlikedTotal}</div>
+                    </div>
+                    <div className="nista-stat-box">
+                      <div className="nista-stat-k">First Seen</div>
+                      <div className="nista-stat-v" style={{ fontSize: 10.5 }}>
+                        {earliestAt ? formatCompactDate(earliestAt, use24h, timeZone) : '—'}
+                      </div>
+                    </div>
+                  </div>
                 )}
-              </div>
-              {viewers.filter((v) => !q || v.username.toLowerCase().includes(q) || (v.fullName || '').toLowerCase().includes(q)).length === 0 ? (
-                <div className="nista-card nista-muted" style={{ textAlign: 'center', padding: 24 }}>
-                  No viewer snapshots captured yet. Open your own Story and click Viewers — Nista will timestamp every new viewer automatically.
-                </div>
-              ) : (
-                viewers
-                  .filter((v) => !q || v.username.toLowerCase().includes(q) || (v.fullName || '').toLowerCase().includes(q))
-                  .map((v) => (
+
+                {/* Filter Chips: All / Liked / Unliked */}
+                {activeStoryViewers.length > 0 && (
+                  <div style={{ display: 'flex', gap: 5, marginBottom: 10 }}>
+                    {(
+                      [
+                        { id: 'all', label: `All (${activeStoryViewers.length})` },
+                        { id: 'liked', label: `Liked (${likedTotal})` },
+                        { id: 'unliked', label: `Unliked (${unlikedTotal})` },
+                      ] as const
+                    ).map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        className={`nista-tab ${viewerFilter === f.id ? 'active' : ''}`}
+                        style={{ fontSize: 11, padding: '3px 9px' }}
+                        onClick={() => setViewerFilter(f.id)}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {filtered.length === 0 ? (
+                  <div className="nista-card nista-muted" style={{ textAlign: 'center', padding: 24 }}>
+                    {viewers.length === 0
+                      ? 'No viewer snapshots yet. Open your Story and click Viewers.'
+                      : 'No matching viewers for this filter.'}
+                  </div>
+                ) : (
+                  filtered.map((v) => (
                     <div key={v.key} className="nista-card" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                       {v.avatarUrl ? (
                         <img src={v.avatarUrl} alt={v.username} className="nista-avatar" style={{ width: 32, height: 32 }} />
@@ -380,28 +660,51 @@ export const VaultDrawer: React.FC<Props> = ({
                         <span className="nista-avatar" style={{ width: 32, height: 32 }}>{v.username.slice(0, 1).toUpperCase()}</span>
                       )}
                       <div style={{ flex: 1, minWidth: 0 }}>
-                        <div style={{ fontWeight: 600, fontSize: 13, display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <div style={{ fontWeight: 600, fontSize: 13, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                           @{v.username}
                           {v.liked && <Heart size={12} fill="#f43f5e" color="#f43f5e" />}
+                          {trackLikeChanges && !v.liked && v.unlikedAt && (
+                            <span
+                              className="nista-badge danger"
+                              style={{ marginLeft: 0 }}
+                              title={`Unliked: ${formatCompactDate(v.unlikedAt, use24h, timeZone)}`}
+                            >
+                              Unliked {formatCompactDate(v.unlikedAt, use24h, timeZone)}
+                            </span>
+                          )}
                         </div>
                         <div className="nista-muted">
-                          {v.fullName ? `${v.fullName} · ` : ''}Story #{v.storyId.slice(-6)}
+                          {selectedStoryId === 'all' ? `#${v.storyId.slice(-6)} · ` : ''}
+                          {v.fullName || ''}
+                          {typeof v.viewOrder === 'number' ? ` · #${v.viewOrder}` : ''}
+                          {v.liked && v.likedAt ? ` · Liked ${formatExactDate(v.likedAt, use24h, timeZone)}` : ''}
                         </div>
                       </div>
-                      <div style={{ textAlign: 'right' }}>
-                        <div style={{ fontSize: 11.5, fontWeight: 600 }}>{formatCompactDate(v.firstDetectedAt, use24h)}</div>
-                        <div className="nista-muted">{timeAgoShort(v.firstDetectedAt)}</div>
+                      <div style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
+                        <div style={{ fontSize: 11.5, fontWeight: 600 }}>
+                          {formatCompactDate(v.firstDetectedAt, use24h, timeZone)}
+                        </div>
+                        <div className="nista-muted">
+                          {timeAgoShort(v.firstDetectedAt)}
+                          {v.lastDetectedAt && v.lastDetectedAt - v.firstDetectedAt > 60_000
+                            ? ` · Last ${formatCompactDate(v.lastDetectedAt, use24h, timeZone)}`
+                            : ''}
+                        </div>
                       </div>
                     </div>
                   ))
-              )}
-            </>
-          )}
+                )}
+              </>
+            );
+          })()}
 
           {tab === 'deleted' && (
             <>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-                <div className="nista-muted">Messages captured while Nista was active remain preserved even if unsent.</div>
+                <div style={{ display: 'inline-flex', alignItems: 'center', fontWeight: 600, fontSize: 12 }}>
+                  <span>Deleted DMs</span>
+                  <HelpTip text="Captured live while Nista is running so unsent messages stay readable here." />
+                </div>
                 {deleted.length > 0 && (
                   <button
                     type="button"
@@ -430,10 +733,15 @@ export const VaultDrawer: React.FC<Props> = ({
                         <span className="nista-muted">{timeAgoShort(m.deletedAt || m.timestamp)}</span>
                       </div>
                       <div style={{ fontSize: 13, wordBreak: 'break-word' }}>
-                        {m.text || (m.mediaUrl ? 'Media URL captured before unsend' : '(empty payload)')}
+                        {m.text || (!m.mediaUrl && !m.mediaBlobKey ? '(empty payload)' : null)}
+                        {(m.mediaUrl || m.mediaBlobKey || m.type === 'image' || m.type === 'voice' || m.type === 'video') && (
+                          <CachedMediaPreview msg={m} />
+                        )}
                       </div>
                       <div className="nista-muted" style={{ marginTop: 4 }}>
-                        Sent {formatExactDate(m.timestamp, use24h)}
+                        Sent {formatExactDate(m.timestamp, use24h, timeZone)}
+                        {m.deletedAt ? ` · Unsent ${formatExactDate(m.deletedAt, use24h, timeZone)}` : ''}
+                        {m.senderUsername ? ` · @${m.senderUsername}` : ''}
                       </div>
                     </div>
                   ))
@@ -444,7 +752,10 @@ export const VaultDrawer: React.FC<Props> = ({
           {tab === 'stories' && (
             <>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-                <div className="nista-muted">Stories opened while Ghost Mode was active.</div>
+                <div style={{ display: 'inline-flex', alignItems: 'center', fontWeight: 600, fontSize: 12 }}>
+                  <span>Ghost History</span>
+                  <HelpTip text="Stories opened while Ghost Mode hid your view receipt." />
+                </div>
                 {stories.length > 0 && (
                   <button
                     type="button"
@@ -475,13 +786,15 @@ export const VaultDrawer: React.FC<Props> = ({
                             {s.mediaType === 'music_photo' ? 'Music Story' : s.mediaType}
                           </span>
                         </div>
-                        <div className="nista-muted">{formatCompactDate(s.viewedAt, use24h)}</div>
+                        <div className="nista-muted">
+                          {formatExactDate(s.viewedAt, use24h, timeZone)} · {timeAgoShort(s.viewedAt)}
+                        </div>
                       </div>
                       {s.storyUrl && (
                         <button
                           type="button"
                           className="nista-btn"
-                          onClick={() => chrome.runtime.sendMessage({ type: 'NISTA_OPEN_TAB', url: s.storyUrl! })}
+                          onClick={() => safeSendBg({ type: 'NISTA_OPEN_TAB', url: s.storyUrl! })}
                         >
                           Open
                         </button>
@@ -492,47 +805,100 @@ export const VaultDrawer: React.FC<Props> = ({
             </>
           )}
 
-          {tab === 'downloads' && (
-            <>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-                <div className="nista-muted">Saved files by folder category.</div>
-                {downloads.length > 0 && (
-                  <button
-                    type="button"
-                    className="nista-btn danger"
-                    onClick={async () => {
-                      await chrome.runtime.sendMessage({ type: 'NISTA_CLEAR_DOWNLOAD_LOG' });
-                      window.dispatchEvent(new CustomEvent('nista:counts-changed'));
-                      await refresh();
-                      onToast('Cleared download log.');
-                    }}
-                  >
-                    <Trash2 size={12} /> Clear
-                  </button>
-                )}
-              </div>
-              {downloads.filter((d) => !q || d.filename.toLowerCase().includes(q) || d.category.toLowerCase().includes(q)).length === 0 ? (
-                <div className="nista-card nista-muted" style={{ textAlign: 'center', padding: 24 }}>
-                  No downloads logged yet.
+          {tab === 'downloads' && (() => {
+            const autoByUser = new Map<string, { count: number; lastAt: number }>();
+            for (const rec of autoSaved) {
+              const cur = autoByUser.get(rec.username) || { count: 0, lastAt: 0 };
+              cur.count += 1;
+              if (rec.savedAt > cur.lastAt) cur.lastAt = rec.savedAt;
+              autoByUser.set(rec.username, cur);
+            }
+            const autoSummary = Array.from(autoByUser.entries()).sort((a, b) => b[1].lastAt - a[1].lastAt);
+
+            return (
+              <>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+                  <div style={{ display: 'inline-flex', alignItems: 'center', fontWeight: 600, fontSize: 12 }}>
+                    <span>Downloads</span>
+                    <HelpTip text="Only completed downloads appear here. Cancelled or failed downloads are automatically excluded." />
+                  </div>
+                  {downloads.length > 0 && (
+                    <button
+                      type="button"
+                      className="nista-btn danger"
+                      onClick={async () => {
+                        await safeSendBg({ type: 'NISTA_CLEAR_DOWNLOAD_LOG' });
+                        window.dispatchEvent(new CustomEvent('nista:counts-changed'));
+                        await refresh();
+                        onToast('Cleared download log.');
+                      }}
+                    >
+                      <Trash2 size={12} /> Clear
+                    </button>
+                  )}
                 </div>
-              ) : (
-                downloads
-                  .filter((d) => !q || d.filename.toLowerCase().includes(q) || d.category.toLowerCase().includes(q))
-                  .map((d) => (
-                    <div key={d.id} className="nista-card">
-                      <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
-                        <div style={{ fontWeight: 600, fontSize: 12, wordBreak: 'break-all' }}>{d.filename}</div>
-                        <span className="nista-badge">{d.category}</span>
+
+                {autoSummary.length > 0 && (
+                  <div className="nista-card" style={{ marginBottom: 10 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                      <div style={{ display: 'inline-flex', alignItems: 'center', fontWeight: 600, fontSize: 12 }}>
+                        <span>Auto-saved stories ({autoSaved.length})</span>
+                        <HelpTip text="Stories saved silently in the background without marking them viewed." />
                       </div>
-                      {d.reason && <div className="nista-muted" style={{ marginTop: 3 }}>Note: {d.reason}</div>}
-                      <div className="nista-muted" style={{ marginTop: 3 }}>
-                        {d.mediaType.toUpperCase()} · {formatCompactDate(d.at, use24h)}
-                      </div>
+                      <button
+                        type="button"
+                        className="nista-btn danger"
+                        style={{ padding: '3px 8px', fontSize: 10.5 }}
+                        onClick={async () => {
+                          await clearAutoSavedStories();
+                          await refresh();
+                          onToast('Cleared auto-save log.');
+                        }}
+                      >
+                        Reset
+                      </button>
                     </div>
-                  ))
-              )}
-            </>
-          )}
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                      {autoSummary.map(([user, info]) => (
+                        <span
+                          key={user}
+                          className="nista-badge"
+                          style={{ marginLeft: 0 }}
+                          title={`Last saved: ${formatExactDate(info.lastAt, use24h, timeZone)}`}
+                        >
+                          @{user} · {info.count}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {downloads.filter((d) => !q || d.filename.toLowerCase().includes(q) || d.category.toLowerCase().includes(q)).length === 0 ? (
+                  <div className="nista-card nista-muted" style={{ textAlign: 'center', padding: 24 }}>
+                    No completed downloads yet.
+                  </div>
+                ) : (
+                  downloads
+                    .filter((d) => !q || d.filename.toLowerCase().includes(q) || d.category.toLowerCase().includes(q))
+                    .map((d) => (
+                      <div key={d.id} className="nista-card">
+                        <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                          <div style={{ fontWeight: 600, fontSize: 12, wordBreak: 'break-all' }}>{d.filename}</div>
+                          <span className="nista-badge">{d.category}</span>
+                        </div>
+                        <div className="nista-muted" style={{ marginTop: 3 }}>
+                          {d.mediaType.toUpperCase()}
+                          {d.fileSize ? ` · ${formatBytes(d.fileSize)}` : ''}
+                          {d.username ? ` · @${d.username}` : ''}
+                          {` · ${formatExactDate(d.at, use24h, timeZone)}`}
+                          {d.reason ? ` · ${d.reason}` : ''}
+                        </div>
+                      </div>
+                    ))
+                )}
+              </>
+            );
+          })()}
 
           {tab === 'replies' && (
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14 }}>
@@ -619,7 +985,6 @@ export const VaultDrawer: React.FC<Props> = ({
             </div>
           )}
         </div>
-        <div className="nista-resize-hint">Drag bottom-right corner to resize vertically</div>
       </div>
     </div>
   );

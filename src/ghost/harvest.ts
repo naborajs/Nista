@@ -30,16 +30,72 @@ function pickBestCandidate(node: unknown): { url: string; width?: number; height
   let best: { url: string; width?: number; height?: number; score: number } | null = null;
   for (const item of list) {
     const c = asRecord(item);
-    const url = asString(c?.url);
+    const url = asString(c?.url) || asString(c?.src);
     if (!url) continue;
-    const width = asNumber(c?.width) ?? 0;
-    const height = asNumber(c?.height) ?? 0;
+    const width = asNumber(c?.width) ?? asNumber(c?.config_width) ?? 0;
+    const height = asNumber(c?.height) ?? asNumber(c?.config_height) ?? 0;
     const score = width * height;
-    if (!best || score > best.score) {
+    if (!best || score > best.score || (score === best.score && width > (best.width ?? 0))) {
       best = { url, width: width || undefined, height: height || undefined, score };
     }
   }
   return best ? { url: best.url, width: best.width, height: best.height } : null;
+}
+
+function pickBestGraphqlDisplay(node: JsonRecord): { url: string; width?: number; height?: number } | null {
+  const resources = Array.isArray(node.display_resources) ? node.display_resources : null;
+  let best: { url: string; width?: number; height?: number; score: number } | null = null;
+  if (resources) {
+    for (const item of resources) {
+      const r = asRecord(item);
+      const url = asString(r?.src) || asString(r?.url);
+      if (!url) continue;
+      const width = asNumber(r?.config_width) ?? asNumber(r?.width) ?? 0;
+      const height = asNumber(r?.config_height) ?? asNumber(r?.height) ?? 0;
+      const score = width * height;
+      if (!best || score > best.score || (score === best.score && width > (best.width ?? 0))) {
+        best = { url, width: width || undefined, height: height || undefined, score };
+      }
+    }
+  }
+  const direct = asString(node.display_url);
+  if (direct && !best) {
+    return { url: direct };
+  }
+  return best ? { url: best.url, width: best.width, height: best.height } : null;
+}
+
+function pickBestProfilePic(rec: JsonRecord): string | undefined {
+  let bestUrl: string | undefined;
+  let bestScore = -1;
+
+  const versions = Array.isArray(rec.hd_profile_pic_versions) ? rec.hd_profile_pic_versions : [];
+  for (const item of versions) {
+    const v = asRecord(item);
+    const url = asString(v?.url);
+    if (!url) continue;
+    const score = (asNumber(v?.width) ?? 0) * (asNumber(v?.height) ?? 0);
+    if (score > bestScore) {
+      bestScore = score;
+      bestUrl = url;
+    }
+  }
+
+  const hdInfo = asRecord(rec.hd_profile_pic_url_info);
+  const hdInfoUrl = asString(hdInfo?.url);
+  if (hdInfoUrl) {
+    const score = (asNumber(hdInfo?.width) ?? 0) * (asNumber(hdInfo?.height) ?? 0) || 1;
+    if (score > bestScore) {
+      bestScore = score;
+      bestUrl = hdInfoUrl;
+    }
+  }
+
+  return (
+    bestUrl ||
+    asString(rec.profile_pic_url_hd) ||
+    asString(rec.profile_pic_url)
+  );
 }
 
 function pickBestVideo(versions: unknown): { url: string; width?: number; height?: number } | null {
@@ -52,7 +108,7 @@ function pickBestVideo(versions: unknown): { url: string; width?: number; height
     const width = asNumber(v?.width) ?? 0;
     const height = asNumber(v?.height) ?? 0;
     const score = width * height || 1;
-    if (!best || score > best.score) {
+    if (!best || score > best.score || (score === best.score && width > (best.width ?? 0))) {
       best = { url, width: width || undefined, height: height || undefined, score };
     }
   }
@@ -70,12 +126,14 @@ function extractAudioUrl(node: JsonRecord): string | undefined {
   const stickers = Array.isArray(node.story_music_stickers) ? node.story_music_stickers : [];
   const firstSticker = asRecord(stickers[0]);
   const stickerAsset = asRecord(firstSticker?.music_asset_info);
+  const directAudio = asRecord(node.audio_asset_info);
 
   return (
     asString(musicAsset?.progressive_download_url) ||
     asString(clipsAsset?.progressive_download_url) ||
     asString(origSound?.progressive_download_url) ||
     asString(stickerAsset?.progressive_download_url) ||
+    asString(directAudio?.progressive_download_url) ||
     undefined
   );
 }
@@ -106,38 +164,75 @@ function parseMediaNode(node: JsonRecord): MediaMeta | null {
     (typeof node.pk === 'number' ? String(node.pk) : undefined) ||
     asString(node.id)?.split('_')[0];
 
+  const sidecarEdges = asRecord(node.edge_sidecar_to_children)?.edges;
   const hasMediaShape =
     Boolean(node.image_versions2) ||
     Boolean(node.video_versions) ||
-    Array.isArray(node.carousel_media);
+    Boolean(node.display_resources) ||
+    Boolean(node.display_url) ||
+    Boolean(node.video_url) ||
+    Array.isArray(node.carousel_media) ||
+    Array.isArray(sidecarEdges);
 
   if (!hasMediaShape || (!code && !pk)) return null;
 
   const user = asRecord(node.user) || asRecord(node.owner);
   const username = asString(user?.username);
   const userId = asString(user?.pk) || (typeof user?.pk === 'number' ? String(user.pk) : undefined);
-  const hdPfpRec = asRecord(user?.hd_profile_pic_url_info);
-  const hdProfilePicUrl =
-    asString(hdPfpRec?.url) || asString(user?.profile_pic_url_hd) || asString(user?.profile_pic_url);
+  const hdProfilePicUrl = user ? pickBestProfilePic(user) : undefined;
 
   const takenAt = toEpochMs(node.taken_at) || toEpochMs(node.taken_at_timestamp);
   const captionRec = asRecord(node.caption);
-  const caption = asString(captionRec?.text);
-  const image = pickBestCandidate(node.image_versions2);
-  const video = pickBestVideo(node.video_versions);
+  const gqlCaptionEdges = asRecord(node.edge_media_to_caption)?.edges;
+  const gqlCaptionText = Array.isArray(gqlCaptionEdges)
+    ? asString(asRecord(asRecord(gqlCaptionEdges[0])?.node)?.text)
+    : undefined;
+  const caption = asString(captionRec?.text) || gqlCaptionText;
+  const image = pickBestCandidate(node.image_versions2) || pickBestGraphqlDisplay(node);
+  const video =
+    pickBestVideo(node.video_versions) ||
+    (asString(node.video_url) ? { url: asString(node.video_url)! } : null);
   const audioUrl = extractAudioUrl(node);
   const hasAudio = Boolean(node.has_audio) || Boolean(audioUrl) || hasStoryMusicSticker(node);
 
   const isStory = Boolean(node.expiring_at) || node.product_type === 'story' || Boolean(node.story_music_stickers);
-  const isReel = node.product_type === 'clips' || node.media_type === 2 && Boolean(node.clips_metadata);
+  const isReel = node.product_type === 'clips' || (node.media_type === 2 && Boolean(node.clips_metadata));
 
   const carouselItems: MediaVariant[] = [];
   if (Array.isArray(node.carousel_media)) {
     node.carousel_media.forEach((rawItem, idx) => {
       const ci = asRecord(rawItem);
       if (!ci) return;
-      const cImg = pickBestCandidate(ci.image_versions2);
-      const cVid = pickBestVideo(ci.video_versions);
+      const cImg = pickBestCandidate(ci.image_versions2) || pickBestGraphqlDisplay(ci);
+      const cVid =
+        pickBestVideo(ci.video_versions) ||
+        (asString(ci.video_url) ? { url: asString(ci.video_url)! } : null);
+      if (cVid) {
+        carouselItems.push({
+          id: `${code || pk}_${idx}`,
+          kind: 'video',
+          url: cVid.url,
+          width: cVid.width,
+          height: cVid.height,
+        });
+      } else if (cImg) {
+        carouselItems.push({
+          id: `${code || pk}_${idx}`,
+          kind: 'image',
+          url: cImg.url,
+          width: cImg.width,
+          height: cImg.height,
+        });
+      }
+    });
+  } else if (Array.isArray(sidecarEdges)) {
+    sidecarEdges.forEach((rawEdge, idx) => {
+      const ci = asRecord(asRecord(rawEdge)?.node);
+      if (!ci) return;
+      const cImg = pickBestCandidate(ci.image_versions2) || pickBestGraphqlDisplay(ci);
+      const cVid =
+        pickBestVideo(ci.video_versions) ||
+        (asString(ci.video_url) ? { url: asString(ci.video_url)! } : null);
       if (cVid) {
         carouselItems.push({
           id: `${code || pk}_${idx}`,
@@ -249,177 +344,209 @@ export function harvestJsonPayload(url: string, jsonText: string): void {
     return;
   }
 
-  const mediaBatch: MediaMeta[] = [];
-  const dmBatch: VaultMessage[] = [];
-  const deletedByThread = new Map<string, string[]>();
-  const storyHints: StoryHistoryEntry[] = [];
-  const seenKeys = new Set<string>();
-  const seenDmIds = new Set<string>();
+  try {
+    const mediaBatch: MediaMeta[] = [];
+    const dmBatch: VaultMessage[] = [];
+    const deletedByThread = new Map<string, string[]>();
+    const storyHints: StoryHistoryEntry[] = [];
+    const seenKeys = new Set<string>();
+    const seenDmIds = new Set<string>();
 
-  const queue: Array<{ node: unknown; threadId?: string; depth: number }> = [
-    { node: root, depth: 0 },
-  ];
-  let visited = 0;
+    const queue: Array<{ node: unknown; threadId?: string; depth: number }> = [
+      { node: root, depth: 0 },
+    ];
+    let qi = 0;
+    let visited = 0;
 
-  while (queue.length > 0 && visited < 1200) {
-    const current = queue.shift()!;
-    visited += 1;
-    if (current.depth > 14) continue;
+    while (qi < queue.length && visited < 1200) {
+      const current = queue[qi++]!;
+      visited += 1;
+      if (current.depth > 14) continue;
 
-    if (Array.isArray(current.node)) {
-      for (const item of current.node) {
-        if (item && typeof item === 'object') {
-          queue.push({ node: item, threadId: current.threadId, depth: current.depth + 1 });
+      if (Array.isArray(current.node)) {
+        for (const item of current.node) {
+          if (item && typeof item === 'object') {
+            queue.push({ node: item, threadId: current.threadId, depth: current.depth + 1 });
+          }
         }
+        continue;
       }
-      continue;
-    }
 
-    const rec = asRecord(current.node);
-    if (!rec) continue;
+      const rec = asRecord(current.node);
+      if (!rec) continue;
 
-    // Active profile hint (viewer object or accounts/edit)
-    if (rec.username && (rec.hd_profile_pic_url_info || rec.profile_pic_url_hd || rec.profile_pic_url)) {
-      const uname = asString(rec.username);
-      const hdRec = asRecord(rec.hd_profile_pic_url_info);
-      const pfp = asString(hdRec?.url) || asString(rec.profile_pic_url_hd) || asString(rec.profile_pic_url);
-      if (uname && pfp && !seenKeys.has(`pfp_${uname}`)) {
-        seenKeys.add(`pfp_${uname}`);
-        mediaBatch.push({
-          key: `profile_${uname.toLowerCase()}`,
-          username: uname.toLowerCase(),
-          hdProfilePicUrl: pfp,
-          carouselItems: [],
-          updatedAt: Date.now(),
-        });
-        if (/\/accounts\/edit|viewer/i.test(url) || rec.is_viewer === true) {
-          emitMainToIso({
-            kind: 'active_profile_hint',
-            userId: asString(rec.pk) || (typeof rec.pk === 'number' ? String(rec.pk) : undefined),
-            username: uname,
-            fullName: asString(rec.full_name),
-            avatarUrl: pfp,
+      // Active profile hint (viewer object or accounts/edit — NEVER match list_reel_media_viewer!)
+      if (rec.username && (rec.hd_profile_pic_versions || rec.hd_profile_pic_url_info || rec.profile_pic_url_hd || rec.profile_pic_url)) {
+        const uname = asString(rec.username);
+        const pfp = pickBestProfilePic(rec);
+        if (uname && pfp && !seenKeys.has(`pfp_${uname}`)) {
+          seenKeys.add(`pfp_${uname}`);
+          mediaBatch.push({
+            key: `profile_${uname.toLowerCase()}`,
+            username: uname.toLowerCase(),
+            hdProfilePicUrl: pfp,
+            carouselItems: [],
+            updatedAt: Date.now(),
           });
+          if (/\/accounts\/(?:edit|current_user)/i.test(url) || rec.is_viewer === true) {
+            emitMainToIso({
+              kind: 'active_profile_hint',
+              userId: asString(rec.pk) || (typeof rec.pk === 'number' ? String(rec.pk) : undefined),
+              username: uname,
+              fullName: asString(rec.full_name),
+              avatarUrl: pfp,
+            });
+          }
         }
       }
-    }
 
-    // Parse story viewer lists (tracks first-detected watch timestamp!)
-    if (/list_reel_media_viewer|viewers|story.*viewer/i.test(url) || Array.isArray(rec.users) && /viewer/i.test(url)) {
-      const rawList = Array.isArray(rec.users)
-        ? rec.users
-        : Array.isArray(rec.viewers)
+      // Parse story viewer lists (tracks first-detected watch timestamp & has_liked/unlike state!)
+      const isViewerUrl = /list_reel_media_viewer|story.*viewer/i.test(url);
+      if (isViewerUrl || Array.isArray(rec.viewers)) {
+        const rawList = Array.isArray(rec.viewers)
           ? rec.viewers
-          : null;
-      const storyIdMatch = url.match(/\/media\/([0-9_]+)\/list_reel_media_viewer/i);
-      const sid = storyIdMatch?.[1]?.split('_')[0] || asString(rec.media_id) || asString(rec.id)?.split('_')[0];
-      if (rawList && sid) {
-        const viewers: Omit<StoryViewerRecord, 'key' | 'firstDetectedAt' | 'lastDetectedAt'>[] = [];
-        rawList.forEach((entry, idx) => {
-          const uRec = asRecord(entry);
-          const userObj = asRecord(uRec?.user) || uRec;
-          const vId =
-            asString(userObj?.pk) ||
-            (typeof userObj?.pk === 'number' ? String(userObj.pk) : undefined) ||
-            asString(userObj?.id);
-          const uname = asString(userObj?.username);
-          if (!vId || !uname) return;
-          viewers.push({
-            storyId: sid,
-            viewerId: vId,
-            username: uname,
-            fullName: asString(userObj?.full_name),
-            avatarUrl: asString(userObj?.profile_pic_url),
-            liked: Boolean(uRec?.has_liked || userObj?.has_liked),
-            viewOrder: idx + 1,
+          : isViewerUrl && Array.isArray(rec.users)
+            ? rec.users
+            : null;
+        const viewersObj = asRecord(rec.viewers);
+        const edgeList =
+          !rawList && isViewerUrl && Array.isArray(viewersObj?.edges)
+            ? viewersObj.edges
+            : null;
+        const list = rawList || edgeList;
+        const storyIdMatch = url.match(/\/media\/([0-9_]+)\/list_reel_media_viewer/i);
+        const sid =
+          storyIdMatch?.[1]?.split('_')[0] ||
+          asString(rec.media_id) ||
+          asString(rec.id)?.split('_')[0];
+        if (list && sid) {
+          const viewers: Omit<StoryViewerRecord, 'key' | 'firstDetectedAt' | 'lastDetectedAt'>[] = [];
+          list.forEach((entry, idx) => {
+            const eRec = asRecord(entry);
+            const uRec = asRecord(eRec?.node) || eRec;
+            const userObj = asRecord(uRec?.user) || uRec;
+            const vId =
+              asString(userObj?.pk) ||
+              (typeof userObj?.pk === 'number' ? String(userObj.pk) : undefined) ||
+              asString(userObj?.id);
+            const uname = asString(userObj?.username);
+            if (!vId || !uname) return;
+            const rawHasLiked =
+              typeof eRec?.has_liked === 'boolean'
+                ? eRec.has_liked
+                : typeof uRec?.has_liked === 'boolean'
+                  ? uRec.has_liked
+                  : typeof userObj?.has_liked === 'boolean'
+                    ? userObj.has_liked
+                    : typeof eRec?.has_liked_story === 'boolean'
+                      ? eRec.has_liked_story
+                      : typeof uRec?.has_liked_story === 'boolean'
+                        ? uRec.has_liked_story
+                        : undefined;
+            const reactedHeart =
+              eRec?.reaction_type === 'like' || uRec?.reaction_type === 'like';
+            const likedExplicit = typeof rawHasLiked === 'boolean' || reactedHeart;
+            viewers.push({
+              storyId: sid,
+              viewerId: vId,
+              username: uname,
+              fullName: asString(userObj?.full_name),
+              avatarUrl: asString(userObj?.profile_pic_url),
+              liked: reactedHeart ? true : Boolean(rawHasLiked),
+              likedExplicit,
+              viewOrder: idx + 1,
+            });
           });
-        });
-        if (viewers.length > 0) {
-          emitMainToIso({ kind: 'story_viewers', storyId: sid, viewers });
+          if (viewers.length > 0) {
+            emitMainToIso({ kind: 'story_viewers', storyId: sid, viewers });
+          }
         }
       }
-    }
 
-    // Track current thread context
-    const threadId =
-      asString(rec.thread_id) ||
-      asString(rec.thread_v2_id) ||
-      current.threadId;
+      // Track current thread context
+      const threadId =
+        asString(rec.thread_id) ||
+        asString(rec.thread_v2_id) ||
+        current.threadId;
 
-    // Parse DM items
-    if (threadId && Array.isArray(rec.items) && /direct/i.test(url)) {
-      for (const rawItem of rec.items) {
-        const itemRec = asRecord(rawItem);
-        if (!itemRec) continue;
-        const parsed = parseDmItem(itemRec, threadId, 'api');
+      // Parse DM items
+      if (threadId && Array.isArray(rec.items) && /direct/i.test(url)) {
+        for (const rawItem of rec.items) {
+          const itemRec = asRecord(rawItem);
+          if (!itemRec) continue;
+          const parsed = parseDmItem(itemRec, threadId, 'api');
+          if (parsed && !seenDmIds.has(parsed.messageId)) {
+            seenDmIds.add(parsed.messageId);
+            dmBatch.push(parsed);
+          }
+        }
+      }
+
+      // Parse single DM item
+      if (threadId && rec.item_id && rec.item_type) {
+        const parsed = parseDmItem(rec, threadId, 'api');
         if (parsed && !seenDmIds.has(parsed.messageId)) {
           seenDmIds.add(parsed.messageId);
           dmBatch.push(parsed);
         }
       }
-    }
 
-    // Parse single DM item
-    if (threadId && rec.item_id && rec.item_type) {
-      const parsed = parseDmItem(rec, threadId, 'api');
-      if (parsed && !seenDmIds.has(parsed.messageId)) {
-        seenDmIds.add(parsed.messageId);
-        dmBatch.push(parsed);
+      // Detect unsend/remove events
+      if (threadId && (rec.op === 'remove' || rec.action === 'unsend' || rec.action === 'delete')) {
+        const removedId = asString(rec.item_id) || asString(rec.message_id);
+        if (removedId) {
+          const arr = deletedByThread.get(threadId) ?? [];
+          arr.push(removedId);
+          deletedByThread.set(threadId, arr);
+        }
+      }
+
+      // Parse media metadata (posts, reels, carousels, stories)
+      const media = parseMediaNode(rec);
+      if (media && !seenKeys.has(media.key)) {
+        seenKeys.add(media.key);
+        mediaBatch.push(media);
+        if (media.isStory && media.username) {
+          const hasMusic = hasStoryMusicSticker(rec);
+          storyHints.push({
+            id: media.key,
+            username: media.username,
+            userId: media.userId,
+            mediaType:
+              hasMusic && media.videoUrl
+                ? 'music_photo'
+                : media.videoUrl
+                  ? 'video'
+                  : 'image',
+            thumbnailUrl: media.imageUrl,
+            viewedAt: Date.now(),
+            takenAt: media.takenAt,
+            storyUrl: `https://www.instagram.com/stories/${media.username}/${media.key}/`,
+          });
+        }
+      }
+
+      for (const val of Object.values(rec)) {
+        if (val && typeof val === 'object') {
+          queue.push({ node: val, threadId, depth: current.depth + 1 });
+        }
       }
     }
 
-    // Detect unsend/remove events
-    if (threadId && (rec.op === 'remove' || rec.action === 'unsend' || rec.action === 'delete')) {
-      const removedId = asString(rec.item_id) || asString(rec.message_id);
-      if (removedId) {
-        const arr = deletedByThread.get(threadId) ?? [];
-        arr.push(removedId);
-        deletedByThread.set(threadId, arr);
-      }
+    if (mediaBatch.length > 0) {
+      emitMainToIso({ kind: 'media_meta', items: mediaBatch.slice(0, 80) });
     }
-
-    // Parse media metadata (posts, reels, carousels, stories)
-    const media = parseMediaNode(rec);
-    if (media && !seenKeys.has(media.key)) {
-      seenKeys.add(media.key);
-      mediaBatch.push(media);
-      if (media.isStory && media.username) {
-        storyHints.push({
-          id: media.key,
-          username: media.username,
-          userId: media.userId,
-          mediaType:
-            media.hasAudio && media.videoUrl
-              ? 'music_photo'
-              : media.videoUrl
-                ? 'video'
-                : 'image',
-          thumbnailUrl: media.imageUrl,
-          viewedAt: Date.now(),
-          takenAt: media.takenAt,
-          storyUrl: `https://www.instagram.com/stories/${media.username}/${media.key}/`,
-        });
-      }
+    if (dmBatch.length > 0) {
+      emitMainToIso({ kind: 'dm_messages', messages: dmBatch.slice(0, 120) });
     }
-
-    for (const val of Object.values(rec)) {
-      if (val && typeof val === 'object') {
-        queue.push({ node: val, threadId, depth: current.depth + 1 });
-      }
+    for (const [tid, ids] of deletedByThread.entries()) {
+      emitMainToIso({ kind: 'dm_deleted', threadId: tid, messageIds: ids, at: Date.now() });
     }
-  }
-
-  if (mediaBatch.length > 0) {
-    emitMainToIso({ kind: 'media_meta', items: mediaBatch.slice(0, 80) });
-  }
-  if (dmBatch.length > 0) {
-    emitMainToIso({ kind: 'dm_messages', messages: dmBatch.slice(0, 120) });
-  }
-  for (const [tid, ids] of deletedByThread.entries()) {
-    emitMainToIso({ kind: 'dm_deleted', threadId: tid, messageIds: ids, at: Date.now() });
-  }
-  for (const story of storyHints.slice(0, 10)) {
-    emitMainToIso({ kind: 'story_seen_attempt', story });
+    for (const story of storyHints.slice(0, 10)) {
+      emitMainToIso({ kind: 'story_seen_attempt', story });
+    }
+  } catch {
+    // Passive harvesting must never throw into host requests
   }
 }
 

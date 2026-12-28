@@ -1,3 +1,4 @@
+import { isExtAlive } from '../shared/runtime';
 import type { LoopGuardSettings } from '../shared/types';
 
 export interface LoopGuardState {
@@ -65,6 +66,10 @@ export class ReelLoopGuard {
   }
 
   private sample(): void {
+    if (!isExtAlive()) {
+      this.stop();
+      return;
+    }
     if (!this.settings.enabled) return;
     const path = location.pathname;
     const onReels = /^\/reels?(?:\/|$)/i.test(path);

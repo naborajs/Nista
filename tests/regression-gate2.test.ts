@@ -91,8 +91,8 @@ describe('R1/R3/R4 Regression — buildPageStylesCss retired classes, hover-only
     );
   });
 
-  it('keeps DM routes unblurred and protects DM-safe elements across all 3 themes', () => {
-    const themes: NistaTheme[] = ['royal-dark', 'royal-black', 'cream-white'];
+  it('keeps DM routes unblurred and protects DM-safe elements across all 5 themes', () => {
+    const themes: NistaTheme[] = ['royal-dark', 'royal-black', 'cream-white', 'coral-light', 'coral-dark'];
     for (const theme of themes) {
       const focus = makeFocus({ panicBlur: true, theme });
       const ux = makeUx();
@@ -125,6 +125,14 @@ describe('R1/R3/R4 Regression — buildPageStylesCss retired classes, hover-only
     const cream = mergeSettings(black, { focus: { theme: 'cream-white' } });
     assert.equal(cream.focus.theme, 'cream-white');
     assert.equal(cream.focus.oledDark, false);
+
+    const coralLight = mergeSettings(cream, { focus: { theme: 'coral-light' } });
+    assert.equal(coralLight.focus.theme, 'coral-light');
+    assert.equal(coralLight.focus.oledDark, false);
+
+    const coralDark = mergeSettings(coralLight, { focus: { theme: 'coral-dark' } });
+    assert.equal(coralDark.focus.theme, 'coral-dark');
+    assert.equal(coralDark.focus.oledDark, false);
   });
 
   it('preserves white SVG contrast inside dark active hover circles and Story Eye fallback under cream-white theme', () => {
@@ -180,5 +188,37 @@ describe('R5 Regression — Ghost Mode strictLockMode never blocks DM sends or S
     );
     assert.equal(wsSend.block, null);
     assert.equal(wsSend.isSend, true);
+
+    assert.equal(
+      classifyOutgoingHttp(
+        'https://www.instagram.com/graphql/query/',
+        'POST',
+        'fb_api_req_friendly_name=PolarisDirectInboxQuery_defer_0',
+        strict,
+      ),
+      null,
+    );
+  });
+
+  it('allows /api/v1/media/seen/ when hideStorySeen is OFF even if pauseReelsWatchHistory is ON', () => {
+    const ghost = makeGhost({ hideStorySeen: false, pauseReelsWatchHistory: true });
+    assert.equal(
+      classifyOutgoingHttp(
+        'https://www.instagram.com/api/v1/media/seen/?reel=1',
+        'POST',
+        '',
+        ghost,
+      ),
+      null,
+    );
+    assert.equal(
+      classifyOutgoingHttp(
+        'https://www.instagram.com/api/v1/clips/write_seen_state/',
+        'POST',
+        '',
+        ghost,
+      )?.category,
+      'reels_watch',
+    );
   });
 });

@@ -1,3 +1,4 @@
+import { isExtAlive } from '../shared/runtime';
 import type { UxSettings } from '../shared/types';
 
 export function attachReelsControls(
@@ -27,12 +28,18 @@ export function attachReelsControls(
     attached.add(video);
 
     video.addEventListener('volumechange', () => {
-      if (!getUx().rememberReelsVolume) return;
+      if (!/^\/reels?(?:\/|$)/i.test(location.pathname)) return;
+      const cur = getUx();
+      if (!cur.rememberReelsVolume) return;
       if (!video.muted && Number.isFinite(video.volume)) {
-        onVolumeChange(Number(video.volume.toFixed(2)));
+        const nextVol = Number(video.volume.toFixed(2));
+        if (Math.abs(nextVol - cur.lastReelsVolume) > 0.01) {
+          onVolumeChange(nextVol);
+        }
       }
     });
     video.addEventListener('play', () => {
+      if (!/^\/reels?(?:\/|$)/i.test(location.pathname)) return;
       const cur = getUx();
       if (cur.rememberReelsVolume && !video.muted) {
         video.volume = Math.min(1, Math.max(0, cur.lastReelsVolume));
@@ -44,6 +51,10 @@ export function attachReelsControls(
   };
 
   const scan = () => {
+    if (!isExtAlive()) {
+      window.clearInterval(timer);
+      return;
+    }
     document.querySelectorAll('video').forEach(applyToVideo);
   };
 

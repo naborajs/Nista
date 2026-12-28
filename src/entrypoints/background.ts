@@ -1,10 +1,24 @@
 import JSZip from 'jszip';
 import { syncDnrRules } from '../ghost/dnr-rules';
-import { clearDownloadLog, getDownloadCount, getDownloadLog, logDownload } from '../storage/db';
+import {
+  clearDownloadLog,
+  deleteScheduledDm,
+  deleteScheduledStory,
+  getDownloadCount,
+  getDownloadLog,
+  getScheduledDm,
+  getScheduledStory,
+  listScheduledDms,
+  listScheduledStories,
+  logDownload,
+  saveScheduledDm,
+  saveScheduledStory,
+} from '../storage/db';
 import {
   autoCaptureCurrentProfile,
   beginAddAccountFlow,
   deleteProfile,
+  getActiveUserId,
   isCookieSwitchInProgress,
   listProfiles,
   logoutCurrentSession,
@@ -14,7 +28,20 @@ import {
 } from '../storage/cookie-vault';
 import { loadSettings, saveSettingsPatch, watchSettings } from '../storage/settings';
 import { makeId, sanitizeFilename, sanitizeFolderName } from '../shared/format';
-import type { BatchDownloadItem, BgMessage, DownloadRequest } from '../shared/types';
+import type {
+  BatchDownloadItem,
+  BgMessage,
+  DownloadLogEntry,
+  DownloadRequest,
+  ScheduledDmRecord,
+  ScheduledStoryRecord,
+} from '../shared/types';
+
+const DM_ALARM_PREFIX = 'nista_dm_sched_';
+
+// Only log a download to Vault AFTER Chrome confirms state === 'complete'
+// (cancelled/interrupted downloads are dropped and never appear in Vault).
+const pendingDownloads = new Map<number, Omit<DownloadLogEntry, 'id' | 'at'>>();
 
 async function blobToDataUrl(blob: Blob): Promise<string> {
   const buffer = await blob.arrayBuffer();
@@ -52,21 +79,21 @@ function buildDownloadPath(filename: string, category?: string): string {
 
 async function handleSingleDownload(payload: DownloadRequest): Promise<{ ok: boolean; path?: string; error?: string }> {
   const targetPath = buildDownloadPath(payload.filename, payload.category);
-  await chrome.downloads.download({
+  const ownerUserId = await getActiveUserId().catch(() => undefined);
+  const downloadId = await chrome.downloads.download({
     url: payload.url,
     filename: targetPath,
     saveAs: false,
     conflictAction: 'uniquify',
   });
-  await logDownload({
-    id: makeId('dl'),
+  pendingDownloads.set(downloadId, {
     filename: targetPath,
     category: payload.category || 'Default',
     reason: payload.reason,
     mediaType: payload.mediaType,
     sourceUrl: payload.isDataUrl ? undefined : payload.url,
     username: payload.username,
-    at: Date.now(),
+    ownerUserId,
   });
   return { ok: true, path: targetPath };
 }
@@ -83,19 +110,28 @@ async function handleBatchDownload(
 
   if (asZip) {
     const zip = new JSZip();
+    let addedFiles = 0;
     for (const item of items) {
-      const resp = await fetch(item.url, { credentials: 'omit' });
-      if (!resp.ok) continue;
-      const buf = await resp.arrayBuffer();
-      const safeSub = item.subfolder
-        ? item.subfolder
-            .split('/')
-            .map((seg) => sanitizeFolderName(seg))
-            .filter(Boolean)
-            .join('/')
-        : '';
-      const entryPath = safeSub ? `${safeSub}/${item.filename}` : item.filename;
-      zip.file(entryPath, buf);
+      try {
+        const resp = await fetch(item.url, { credentials: 'omit' });
+        if (!resp.ok) continue;
+        const buf = await resp.arrayBuffer();
+        const safeSub = item.subfolder
+          ? item.subfolder
+              .split('/')
+              .map((seg) => sanitizeFolderName(seg))
+              .filter(Boolean)
+              .join('/')
+          : '';
+        const entryPath = safeSub ? `${safeSub}/${item.filename}` : item.filename;
+        zip.file(entryPath, buf);
+        addedFiles += 1;
+      } catch {
+        // skip individual unreachable item and continue zipping remaining media
+      }
+    }
+    if (addedFiles === 0) {
+      return { ok: false, count: 0, error: 'Could not fetch any media files to zip.' };
     }
     const zipBlob = await zip.generateAsync({ type: 'blob' });
     const dataUrl = await blobToDataUrl(zipBlob);
@@ -109,7 +145,7 @@ async function handleBatchDownload(
       username,
       isDataUrl: true,
     });
-    return { ok: true, count: items.length };
+    return { ok: true, count: addedFiles };
   }
 
   let saved = 0;
@@ -156,59 +192,69 @@ function isInstagramTabUrl(url?: string): boolean {
   }
 }
 
-function buildDimmedIconData(size: number): ImageData | null {
+function buildToolbarIconData(size: number, active: boolean): ImageData | null {
   try {
     const canvas = new OffscreenCanvas(size, size);
     const ctx = canvas.getContext('2d');
     if (!ctx) return null;
     ctx.clearRect(0, 0, size, size);
-    // Muted dark rounded tile
-    const pad = Math.max(1, size * 0.08);
+    const tileFill = active ? '#09090b' : '#1f2023';
+    // Rounded tile
+    const pad = Math.max(1, size * 0.06);
     const r = size * 0.22;
-    ctx.fillStyle = '#1f2023';
+    ctx.fillStyle = tileFill;
     ctx.beginPath();
     ctx.roundRect(pad, pad, size - pad * 2, size - pad * 2, r);
     ctx.fill();
-    ctx.strokeStyle = '#3f3f46';
-    ctx.lineWidth = Math.max(1, size * 0.05);
+    ctx.strokeStyle = active ? '#3f3f46' : '#323238';
+    ctx.lineWidth = Math.max(1, size * 0.06);
     ctx.stroke();
-    // Dimmed ghost glyph
-    ctx.fillStyle = '#6e6e77';
+    // Ghost silhouette
+    ctx.fillStyle = active ? '#fafafa' : '#6e6e77';
     ctx.beginPath();
-    ctx.arc(size / 2, size * 0.44, size * 0.21, Math.PI, 0, false);
-    ctx.lineTo(size * 0.71, size * 0.74);
-    ctx.lineTo(size * 0.57, size * 0.66);
+    ctx.arc(size / 2, size * 0.44, size * 0.22, Math.PI, 0, false);
+    ctx.lineTo(size * 0.72, size * 0.74);
+    ctx.lineTo(size * 0.58, size * 0.66);
     ctx.lineTo(size * 0.5, size * 0.74);
-    ctx.lineTo(size * 0.43, size * 0.66);
-    ctx.lineTo(size * 0.29, size * 0.74);
+    ctx.lineTo(size * 0.42, size * 0.66);
+    ctx.lineTo(size * 0.28, size * 0.74);
     ctx.closePath();
     ctx.fill();
+    // Eyes
+    if (active) {
+      ctx.fillStyle = tileFill;
+      const eyeR = Math.max(1, size * 0.055);
+      ctx.beginPath();
+      ctx.arc(size * 0.42, size * 0.45, eyeR, 0, Math.PI * 2);
+      ctx.arc(size * 0.58, size * 0.45, eyeR, 0, Math.PI * 2);
+      ctx.fill();
+    }
     return ctx.getImageData(0, 0, size, size);
   } catch {
     return null;
   }
 }
 
+function safeActionCall(p: Promise<unknown> | undefined): void {
+  if (p && typeof p.catch === 'function') {
+    p.catch(() => {});
+  }
+}
+
 async function applyToolbarPresenceForUrl(url?: string): Promise<void> {
   if (!chrome.action) return;
   const onIg = isInstagramTabUrl(url);
+  // Use in-memory OffscreenCanvas imageData instead of path fetches so Brave/Chrome MV3
+  // never throws "Failed to set icon 'icons/icon-16.png': Failed to fetch" on reload or tab switch.
+  const d16 = buildToolbarIconData(16, onIg);
+  const d32 = buildToolbarIconData(32, onIg);
+  if (d16 && d32) {
+    safeActionCall(chrome.action.setIcon?.({ imageData: { 16: d16, 32: d32 } }));
+  }
   if (onIg) {
-    void chrome.action.setIcon?.({
-      path: {
-        '16': 'icons/icon-16.png',
-        '32': 'icons/icon-32.png',
-        '48': 'icons/icon-48.png',
-        '128': 'icons/icon-128.png',
-      },
-    });
     updateBadge(lastBadgeBlocked, lastBadgeGhost, true);
   } else {
-    const d16 = buildDimmedIconData(16);
-    const d32 = buildDimmedIconData(32);
-    if (d16 && d32) {
-      void chrome.action.setIcon?.({ imageData: { 16: d16, 32: d32 } });
-    }
-    void chrome.action.setBadgeText({ text: '' });
+    safeActionCall(chrome.action.setBadgeText?.({ text: '' }));
   }
 }
 
@@ -217,13 +263,13 @@ function updateBadge(blockedCount: number, ghostEnabled: boolean, onIg = true): 
   lastBadgeGhost = ghostEnabled;
   if (!chrome.action) return;
   if (!onIg || !ghostEnabled) {
-    void chrome.action.setBadgeText({ text: '' });
+    safeActionCall(chrome.action.setBadgeText?.({ text: '' }));
     return;
   }
   const text = blockedCount > 0 ? (blockedCount > 99 ? '99+' : String(blockedCount)) : 'ON';
-  void chrome.action.setBadgeBackgroundColor({ color: '#18181b' });
-  void chrome.action.setBadgeTextColor?.({ color: '#fafafa' });
-  void chrome.action.setBadgeText({ text });
+  safeActionCall(chrome.action.setBadgeBackgroundColor?.({ color: '#18181b' }));
+  safeActionCall(chrome.action.setBadgeTextColor?.({ color: '#fafafa' }));
+  safeActionCall(chrome.action.setBadgeText?.({ text }));
 }
 
 let storyBypassTimer: ReturnType<typeof setTimeout> | null = null;
@@ -322,9 +368,12 @@ async function autoCaptureActiveSession(hint?: {
   });
 }
 
+const STORY_ALARM_PREFIX = 'nista_story_';
+
 async function publishStoryPhotoFromDataUrl(
   dataUrl: string,
   caption?: string,
+  options?: { closeFriendsOnly?: boolean; linkUrl?: string },
 ): Promise<{ ok: boolean; error?: string; mediaId?: string }> {
   try {
     const csrfCookie = await chrome.cookies.get({ url: 'https://www.instagram.com/', name: 'csrftoken' });
@@ -374,6 +423,15 @@ async function publishStoryPhotoFromDataUrl(
       source_type: '3',
     });
     if (caption?.trim()) body.set('caption', caption.trim());
+    if (options?.closeFriendsOnly) {
+      body.set('audience', 'besties');
+    }
+    if (options?.linkUrl?.trim() && /^https?:\/\//i.test(options.linkUrl.trim())) {
+      body.set(
+        'story_cta',
+        JSON.stringify([{ links: [{ webUri: options.linkUrl.trim() }] }]),
+      );
+    }
 
     const cfgRes = await fetch('https://www.instagram.com/api/v1/media/configure_to_story/', {
       method: 'POST',
@@ -405,22 +463,186 @@ async function publishStoryPhotoFromDataUrl(
   }
 }
 
+async function runScheduledStoryById(id: string): Promise<{ ok: boolean; error?: string; mediaId?: string }> {
+  const rec = await getScheduledStory(id);
+  if (!rec) return { ok: false, error: 'Scheduled story not found.' };
+  if (rec.status === 'published' || rec.status === 'publishing') {
+    return { ok: rec.status === 'published', mediaId: rec.mediaId };
+  }
+
+  await saveScheduledStory({ ...rec, status: 'publishing', error: undefined });
+  const res = await publishStoryPhotoFromDataUrl(rec.dataUrl, rec.caption, {
+    closeFriendsOnly: rec.closeFriendsOnly,
+    linkUrl: rec.linkUrl,
+  });
+
+  await saveScheduledStory({
+    ...rec,
+    status: res.ok ? 'published' : 'failed',
+    error: res.ok ? undefined : res.error,
+    mediaId: res.mediaId,
+  });
+  await chrome.alarms?.clear(`${STORY_ALARM_PREFIX}${id}`).catch(() => {});
+  return res;
+}
+
+async function sendScheduledDmDirect(
+  threadId: string,
+  text: string,
+): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const csrfCookie = await chrome.cookies.get({
+      url: 'https://www.instagram.com/',
+      name: 'csrftoken',
+    });
+    const headers: Record<string, string> = {
+      accept: '*/*',
+      'content-type': 'application/x-www-form-urlencoded',
+      'x-ig-app-id': '936619743392459',
+      'x-asbd-id': '129477',
+      'x-requested-with': 'XMLHttpRequest',
+    };
+    if (csrfCookie?.value) headers['x-csrftoken'] = csrfCookie.value;
+
+    const clientContext = `${Date.now()}${Math.floor(Math.random() * 1e6)}`;
+    const body = new URLSearchParams({
+      action: 'send_item',
+      thread_ids: JSON.stringify([threadId]),
+      client_context: clientContext,
+      mutation_token: clientContext,
+      offline_threading_id: clientContext,
+      text,
+    });
+
+    // Direct API send: NEVER emits typing indicator and NEVER marks unread messages as seen!
+    const res = await fetch('https://www.instagram.com/api/v1/direct_v2/threads/broadcast/text/', {
+      method: 'POST',
+      credentials: 'include',
+      headers,
+      body: body.toString(),
+    });
+    if (!res.ok) {
+      const txt = await res.text().catch(() => '');
+      return { ok: false, error: `Instagram returned HTTP ${res.status}. ${txt.slice(0, 90)}` };
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Network error sending DM.' };
+  }
+}
+
+async function runScheduledDmById(id: string): Promise<{ ok: boolean; error?: string }> {
+  const rec = await getScheduledDm(id);
+  if (!rec) return { ok: false, error: 'Scheduled message not found.' };
+  if (rec.status === 'sent' || rec.status === 'sending') {
+    return { ok: rec.status === 'sent' };
+  }
+
+  const activeUid = await getActiveUserId().catch(() => undefined);
+  if (rec.ownerUserId && activeUid && rec.ownerUserId !== activeUid) {
+    await saveScheduledDm({
+      ...rec,
+      status: 'pending',
+      error: 'Waiting for original account to be active.',
+    });
+    return { ok: false, error: 'Switch back to the original account to send this scheduled DM.' };
+  }
+
+  await saveScheduledDm({ ...rec, status: 'sending', error: undefined });
+  const res = await sendScheduledDmDirect(rec.threadId, rec.text);
+  await saveScheduledDm({
+    ...rec,
+    status: res.ok ? 'sent' : 'failed',
+    error: res.ok ? undefined : res.error,
+  });
+  await chrome.alarms?.clear(`${DM_ALARM_PREFIX}${id}`).catch(() => {});
+  return res;
+}
+
+async function reconcileScheduledDms(): Promise<void> {
+  const rows = await listScheduledDms().catch(() => [] as ScheduledDmRecord[]);
+  const now = Date.now();
+  for (const rec of rows) {
+    if (rec.status !== 'pending') continue;
+    if (rec.scheduledAt <= now) {
+      void runScheduledDmById(rec.id);
+    } else if (chrome.alarms) {
+      chrome.alarms.create(`${DM_ALARM_PREFIX}${rec.id}`, { when: rec.scheduledAt });
+    }
+  }
+}
+
+async function reconcileScheduledStories(): Promise<void> {
+  const rows = await listScheduledStories().catch(() => [] as ScheduledStoryRecord[]);
+  const now = Date.now();
+  for (const rec of rows) {
+    if (rec.status !== 'pending') continue;
+    if (rec.scheduledAt <= now) {
+      void runScheduledStoryById(rec.id);
+    } else if (chrome.alarms) {
+      chrome.alarms.create(`${STORY_ALARM_PREFIX}${rec.id}`, { when: rec.scheduledAt });
+    }
+  }
+}
+
 export default defineBackground(() => {
   const initSync = async () => {
-    const settings = await loadSettings();
-    await syncDnrRules(settings.ghost).catch(() => false);
-    const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []);
-    updateBadge(0, settings.ghost.enabled, isInstagramTabUrl(activeTab?.url));
-    await applyToolbarPresenceForUrl(activeTab?.url).catch(() => {});
-    await autoCaptureActiveSession().catch(() => null);
+    try {
+      const settings = await loadSettings();
+      await syncDnrRules(settings.ghost).catch(() => false);
+      const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []);
+      updateBadge(0, settings.ghost.enabled, isInstagramTabUrl(activeTab?.url));
+      await applyToolbarPresenceForUrl(activeTab?.url).catch(() => {});
+      await autoCaptureActiveSession().catch(() => null);
+      await reconcileScheduledStories().catch(() => {});
+      await reconcileScheduledDms().catch(() => {});
+    } catch {
+      // Never let startup errors surface as uncaught rejections in the MV3 worker
+    }
   };
 
   void initSync();
+
+  chrome.downloads?.onChanged?.addListener((delta) => {
+    const entry = pendingDownloads.get(delta.id);
+    if (!entry) return;
+    if (delta.state?.current === 'interrupted') {
+      // User cancelled or download failed — discard without logging to Vault!
+      pendingDownloads.delete(delta.id);
+      return;
+    }
+    if (delta.state?.current === 'complete') {
+      pendingDownloads.delete(delta.id);
+      void (async () => {
+        const [item] = await chrome.downloads.search({ id: delta.id }).catch(() => []);
+        const realSize = item && item.fileSize > 0 ? item.fileSize : undefined;
+        await logDownload({
+          ...entry,
+          id: makeId('dl'),
+          fileSize: realSize,
+          at: Date.now(),
+        });
+      })();
+    }
+  });
+
+  chrome.alarms?.onAlarm?.addListener((alarm) => {
+    if (alarm.name.startsWith(STORY_ALARM_PREFIX)) {
+      const id = alarm.name.slice(STORY_ALARM_PREFIX.length);
+      void runScheduledStoryById(id).catch(() => {});
+    } else if (alarm.name.startsWith(DM_ALARM_PREFIX)) {
+      const id = alarm.name.slice(DM_ALARM_PREFIX.length);
+      void runScheduledDmById(id).catch(() => {});
+    }
+  });
   watchSettings((next) => {
     void syncDnrRules(next.ghost).catch(() => false);
-    void chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => {
-      updateBadge(lastBadgeBlocked, next.ghost.enabled, isInstagramTabUrl(tab?.url));
-    });
+    void chrome.tabs
+      .query({ active: true, currentWindow: true })
+      .then(([tab]) => {
+        updateBadge(lastBadgeBlocked, next.ghost.enabled, isInstagramTabUrl(tab?.url));
+      })
+      .catch(() => {});
   });
 
   chrome.tabs?.onActivated?.addListener(({ tabId }) => {
@@ -566,11 +788,22 @@ export default defineBackground(() => {
             return;
           }
           case 'NISTA_UPDATE_BADGE': {
-            updateBadge(msg.blockedCount, msg.ghostEnabled);
+            const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []);
+            const onIg = isInstagramTabUrl(activeTab?.url);
+            const fromActiveTab = typeof _sender.tab?.id === 'number' && _sender.tab.id === activeTab?.id;
+            if (fromActiveTab || !activeTab) {
+              updateBadge(msg.blockedCount, msg.ghostEnabled, onIg);
+            } else if (!onIg) {
+              safeActionCall(chrome.action?.setBadgeText?.({ text: '' }));
+            }
             sendResponse({ ok: true });
             return;
           }
           case 'NISTA_OPEN_TAB': {
+            if (!/^https?:\/\//i.test(msg.url)) {
+              sendResponse({ ok: false, error: 'Blocked unsupported URL scheme.' });
+              return;
+            }
             await chrome.tabs.create({ url: msg.url });
             sendResponse({ ok: true });
             return;
@@ -603,8 +836,103 @@ export default defineBackground(() => {
             return;
           }
           case 'NISTA_PUBLISH_STORY_PHOTO': {
-            const result = await publishStoryPhotoFromDataUrl(msg.dataUrl, msg.caption);
+            const result = await publishStoryPhotoFromDataUrl(msg.dataUrl, msg.caption, {
+              closeFriendsOnly: msg.closeFriendsOnly,
+              linkUrl: msg.linkUrl,
+            });
             sendResponse(result);
+            return;
+          }
+          case 'NISTA_SCHEDULE_STORY': {
+            const id = makeId('sched');
+            const record: ScheduledStoryRecord = {
+              id,
+              dataUrl: msg.record.dataUrl,
+              caption: msg.record.caption,
+              overlayText: msg.record.overlayText,
+              linkUrl: msg.record.linkUrl,
+              linkLabel: msg.record.linkLabel,
+              closeFriendsOnly: msg.record.closeFriendsOnly,
+              scheduledAt: msg.record.scheduledAt,
+              createdAt: Date.now(),
+              status: 'pending',
+              fileName: msg.record.fileName,
+            };
+            await saveScheduledStory(record);
+            if (record.scheduledAt <= Date.now() + 5000) {
+              const res = await runScheduledStoryById(id);
+              const stories = await listScheduledStories();
+              sendResponse({ ok: res.ok, error: res.error, record: await getScheduledStory(id), stories });
+              return;
+            }
+            if (chrome.alarms) {
+              chrome.alarms.create(`${STORY_ALARM_PREFIX}${id}`, { when: record.scheduledAt });
+            }
+            const stories = await listScheduledStories();
+            sendResponse({ ok: true, record, stories });
+            return;
+          }
+          case 'NISTA_LIST_SCHEDULED_STORIES': {
+            const stories = await listScheduledStories();
+            sendResponse({ ok: true, stories });
+            return;
+          }
+          case 'NISTA_CANCEL_SCHEDULED_STORY': {
+            await chrome.alarms?.clear(`${STORY_ALARM_PREFIX}${msg.id}`).catch(() => {});
+            await deleteScheduledStory(msg.id);
+            const stories = await listScheduledStories();
+            sendResponse({ ok: true, stories });
+            return;
+          }
+          case 'NISTA_PUBLISH_SCHEDULED_NOW': {
+            const res = await runScheduledStoryById(msg.id);
+            const stories = await listScheduledStories();
+            sendResponse({ ok: res.ok, error: res.error, stories });
+            return;
+          }
+          case 'NISTA_SCHEDULE_DM': {
+            const ownerUserId = msg.record.ownerUserId || (await getActiveUserId().catch(() => undefined));
+            const id = makeId('dms');
+            const record: ScheduledDmRecord = {
+              id,
+              threadId: msg.record.threadId,
+              recipientName: msg.record.recipientName,
+              text: msg.record.text,
+              scheduledAt: msg.record.scheduledAt,
+              createdAt: Date.now(),
+              status: 'pending',
+              ownerUserId,
+            };
+            await saveScheduledDm(record);
+            if (record.scheduledAt <= Date.now() + 4000) {
+              const res = await runScheduledDmById(id);
+              const messages = await listScheduledDms(record.threadId);
+              sendResponse({ ok: res.ok, error: res.error, record: await getScheduledDm(id), messages });
+              return;
+            }
+            if (chrome.alarms) {
+              chrome.alarms.create(`${DM_ALARM_PREFIX}${id}`, { when: record.scheduledAt });
+            }
+            const messages = await listScheduledDms(record.threadId);
+            sendResponse({ ok: true, record, messages });
+            return;
+          }
+          case 'NISTA_LIST_SCHEDULED_DMS': {
+            const messages = await listScheduledDms(msg.threadId);
+            sendResponse({ ok: true, messages });
+            return;
+          }
+          case 'NISTA_CANCEL_SCHEDULED_DM': {
+            await chrome.alarms?.clear(`${DM_ALARM_PREFIX}${msg.id}`).catch(() => {});
+            await deleteScheduledDm(msg.id);
+            const messages = await listScheduledDms();
+            sendResponse({ ok: true, messages });
+            return;
+          }
+          case 'NISTA_SEND_SCHEDULED_DM_NOW': {
+            const res = await runScheduledDmById(msg.id);
+            const messages = await listScheduledDms();
+            sendResponse({ ok: res.ok, error: res.error, messages });
             return;
           }
           default:

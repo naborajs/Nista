@@ -44,7 +44,8 @@ const TOOLBAR_ATTR = 'data-nista-toolbar';
 const PFP_ATTR = 'data-nista-pfp-bound';
 const PROFILE_DL_BTN_ID = 'nista-profile-dl-btn';
 const DM_BAR_ID = 'nista-dm-header-controls';
-const ADD_STORY_BTN_ID = 'nista-add-story-tray-btn';
+const ADD_STORY_BTN_ID = 'nista-add-story-top-btn';
+const ADD_STORY_WRAP_ID = 'nista-add-story-top-wrap';
 const ADD_STORY_LI_ID = 'nista-add-story-tray-li';
 const DELETED_CONTAINER_ID = 'nista-deleted-thread-banner';
 const IG_SIDEBAR_ATTR = 'data-nista-ig-sidebar';
@@ -61,6 +62,65 @@ const SVG_PLUS = `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" st
 const SVG_EYE = `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>`;
 const SVG_EYE_OFF = `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c6.5 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.52 13.52 0 0 0 2 12s3.5 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><path d="M9.9 9.9a3 3 0 0 0 4.24 4.24"/><line x1="2" y1="2" x2="22" y2="22"/></svg>`;
 const SVG_CHECK_DOUBLE = `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 7 17l-5-5"/><path d="m22 10-7.5 7.5L13 16"/></svg>`;
+const SVG_CLOCK = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>`;
+let slashScheduleBound = false;
+
+function getDmRecipientName(): string | undefined {
+  const headings = Array.from(document.querySelectorAll('main header h1, main header h2, main header span, div[role="main"] span'));
+  for (const el of headings) {
+    if (!(el instanceof HTMLElement)) continue;
+    if (el.closest('#nista-shadow-root-host')) continue;
+    const r = el.getBoundingClientRect();
+    if (r.top < 0 || r.top > 90 || r.left < 300) continue;
+    const txt = (el.textContent || '').trim();
+    if (txt.length >= 2 && txt.length <= 42 && !/messages|requests|active/i.test(txt)) {
+      return txt;
+    }
+  }
+  return undefined;
+}
+
+function bindDmScheduleSlashCommand(): void {
+  if (slashScheduleBound) return;
+  slashScheduleBound = true;
+  document.addEventListener(
+    'keydown',
+    (ev: KeyboardEvent) => {
+      if (ev.key !== 'Enter' && ev.key !== ' ') return;
+      const threadId = extractThreadIdFromPath(location.pathname);
+      if (!threadId) return;
+      const target = ev.target as HTMLElement | null;
+      if (!target) return;
+      const isComposer =
+        (target.isContentEditable && target.getAttribute('role') === 'textbox') ||
+        target.tagName === 'TEXTAREA';
+      if (!isComposer) return;
+      const raw = (target instanceof HTMLTextAreaElement ? target.value : target.textContent || '').trim();
+      if (raw.toLowerCase() !== '/schedule') return;
+
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
+
+      // Clear /schedule cleanly without sending anything to Instagram
+      if (target instanceof HTMLTextAreaElement) {
+        target.value = '';
+        target.dispatchEvent(new Event('input', { bubbles: true }));
+      } else {
+        target.focus();
+        document.execCommand('selectAll', false);
+        document.execCommand('delete', false);
+      }
+
+      window.dispatchEvent(
+        new CustomEvent('nista:open-schedule-dm', {
+          detail: { threadId, recipientName: getDmRecipientName() },
+        }),
+      );
+    },
+    true,
+  );
+}
 
 let dmObserverStarted = false;
 let dmTagScheduled = false;
@@ -150,10 +210,23 @@ function findBottomActionSectionFallback(root: HTMLElement): HTMLElement | null 
 }
 
 function hasCarouselIndicator(root: HTMLElement): boolean {
-  return Boolean(
-    root.querySelector('button[aria-label="Next"], button[aria-label="Go back"], ul li + li') ||
-      root.querySelectorAll('img[sizes]').length > 1,
-  );
+  if (root.querySelector('button[aria-label="Next"], button[aria-label="Go back"]')) {
+    return true;
+  }
+  const mediaImgs = Array.from(root.querySelectorAll('img')).filter((img) => {
+    if (img.closest('header, #nista-shadow-root-host, .nista-hover-overlay')) return false;
+    if (img.alt?.toLowerCase().includes('profile picture')) return false;
+    const r = img.getBoundingClientRect();
+    return r.width >= 180 && r.height >= 180;
+  });
+  if (mediaImgs.length > 1) return true;
+  // Carousel slide lists typically hold large media <li> items (unlike comment lists)
+  const listItems = Array.from(root.querySelectorAll('ul li')).filter((li) => {
+    if (li.closest('header')) return false;
+    const r = li.getBoundingClientRect();
+    return r.width >= 200 && r.height >= 200 && Boolean(li.querySelector('img, video'));
+  });
+  return listItems.length > 1;
 }
 
 function cleanupRetiredOverlays(): void {
@@ -161,38 +234,179 @@ function cleanupRetiredOverlays(): void {
   document.querySelectorAll('.nista-reel-actions, .nista-media-toolbar').forEach((el) => el.remove());
 }
 
-function isDrawerElement(el: HTMLElement): boolean {
-  if (el.querySelector('input[aria-label="Search input"], input[placeholder="Search"]')) {
-    return true;
+function isElementRenderedVisible(el: HTMLElement): boolean {
+  const style = window.getComputedStyle(el);
+  if (
+    style.display === 'none' ||
+    style.visibility === 'hidden' ||
+    Number.parseFloat(style.opacity || '1') <= 0.05
+  ) {
+    return false;
   }
-  const hasNotificationsHeading = Array.from(el.querySelectorAll('h2, span')).some(
-    (n) => n.textContent?.trim() === 'Notifications',
-  );
-  if (hasNotificationsHeading && !el.querySelector('a[href="/"]')) {
-    return true;
+  const r = el.getBoundingClientRect();
+  return r.width > 0 && r.height > 0 && r.right > 16 && r.bottom > 16;
+}
+
+function isDrawerElement(el: HTMLElement): boolean {
+  if (
+    el.closest('#nista-shadow-root-host, main, div[role="main"]') ||
+    el.closest(`[${DM_SAFE_ATTR}="1"]`)
+  ) {
+    return false;
+  }
+  if (el.querySelector('main, div[role="main"], a[href^="/direct/t/"]')) {
+    return false;
+  }
+  if (!isElementRenderedVisible(el)) return false;
+
+  const searchInputs = el.querySelectorAll('input[aria-label="Search input"], input[placeholder="Search"]');
+  for (const inp of searchInputs) {
+    if (!(inp instanceof HTMLElement)) continue;
+    if (inp.closest('main, div[role="main"], [data-nista-dm-safe="1"]')) continue;
+    if (!isElementRenderedVisible(inp)) continue;
+    if (inp.getBoundingClientRect().width >= 80) return true;
+  }
+
+  const headings = el.querySelectorAll('h1, h2, h3');
+  for (const n of headings) {
+    if (!(n instanceof HTMLElement)) continue;
+    if (n.textContent?.trim() !== 'Notifications') continue;
+    if (!isElementRenderedVisible(n)) continue;
+    if (!el.querySelector('a[href="/"]')) return true;
   }
   return false;
 }
 
 function hasNestedDrawerOrDialog(el: HTMLElement): boolean {
-  if (el.matches('[role="dialog"]') || Boolean(el.querySelector('[role="dialog"]'))) {
-    return true;
+  if (el.matches('[role="dialog"]') && isElementRenderedVisible(el)) {
+    const r = el.getBoundingClientRect();
+    if (r.width >= 180 && r.height >= 120) return true;
   }
-  if (isDrawerElement(el)) return true;
-  const headings = el.querySelectorAll('h2, span');
+  const dialogs = el.querySelectorAll('[role="dialog"]');
+  for (const d of dialogs) {
+    if (!(d instanceof HTMLElement)) continue;
+    if (!isElementRenderedVisible(d)) continue;
+    const r = d.getBoundingClientRect();
+    if (r.width >= 180 && r.height >= 120) return true;
+  }
+  const searchInputs = el.querySelectorAll('input[aria-label="Search input"], input[placeholder="Search"]');
+  for (const inp of searchInputs) {
+    if (!(inp instanceof HTMLElement)) continue;
+    if (inp.closest('main, div[role="main"], [data-nista-dm-safe="1"]')) continue;
+    if (!isElementRenderedVisible(inp)) continue;
+    if (inp.getBoundingClientRect().width >= 80) return true;
+  }
+  const headings = el.querySelectorAll('h1, h2, h3');
   for (const node of headings) {
-    if (node.textContent?.trim() === 'Notifications') {
-      const panel = node.closest('div');
-      if (panel && !panel.querySelector('a[href="/"]')) return true;
-    }
+    if (!(node instanceof HTMLElement)) continue;
+    if (node.textContent?.trim() !== 'Notifications') continue;
+    if (!isElementRenderedVisible(node)) continue;
+    if (node.closest('a[href="/"], main, div[role="main"]')) continue;
+    const panel = node.closest('div');
+    if (panel && !panel.querySelector('a[href="/"]')) return true;
   }
   return false;
 }
 
-function tagNativeIgSidebar(settings: NistaSettings): void {
-  if (/^\/stories\//i.test(location.pathname)) return;
+const IG_NAV_SIGNAL_SELECTORS = [
+  'a[href="/"]',
+  'a[href="/explore/"]',
+  'a[href="/reels/"]',
+  'a[href="/direct/inbox/"]',
+  'svg[aria-label="Instagram"]',
+  'svg[aria-label="Home"]',
+  'svg[aria-label="Search"]',
+  'svg[aria-label="Explore"]',
+  'svg[aria-label="Reels"]',
+  'svg[aria-label="Messages"]',
+  'svg[aria-label="Direct"]',
+  'svg[aria-label="Notifications"]',
+  'svg[aria-label="Create"]',
+  'svg[aria-label="New post"]',
+];
 
-  // Validate any existing drawer tags (clear if closed or detached)
+function countIgNavSignals(el: HTMLElement): number {
+  let count = 0;
+  for (const sel of IG_NAV_SIGNAL_SELECTORS) {
+    if (el.querySelector(sel)) count += 1;
+  }
+  return count;
+}
+
+function isHorizontalTopHeader(el: HTMLElement): boolean {
+  const header = el.closest('header');
+  if (!header) return false;
+  const r = header.getBoundingClientRect();
+  return r.width > r.height * 2 && r.height < 120;
+}
+
+function promoteSidebarTagToOuterWrapper(el: HTMLElement, maxLeftEdge: number): HTMLElement {
+  const hasMainOnPage = Boolean(document.querySelector('main, div[role="main"]'));
+  if (!hasMainOnPage) return el;
+
+  let current = el;
+  let parent = current.parentElement;
+  let steps = 0;
+
+  while (
+    parent &&
+    parent !== document.body &&
+    parent !== document.documentElement &&
+    steps < 8
+  ) {
+    if (
+      parent.closest('#nista-shadow-root-host') ||
+      parent.querySelector('main, div[role="main"]') ||
+      hasNestedDrawerOrDialog(parent)
+    ) {
+      break;
+    }
+
+    const pr = parent.getBoundingClientRect();
+    const withinRailWidth = pr.width === 0 || pr.width <= 400;
+    const withinLeftEdge = pr.width === 0 || pr.left < maxLeftEdge;
+    if (!withinRailWidth || !withinLeftEdge) break;
+
+    const onlyRailChildren = Array.from(parent.children).every((child) => {
+      if (child === current || !(child instanceof HTMLElement)) return true;
+      const cr = child.getBoundingClientRect();
+      if (cr.width === 0 || cr.height === 0) return true;
+      return countIgNavSignals(child) >= 2 && cr.width <= 380;
+    });
+    if (!onlyRailChildren) break;
+
+    current.removeAttribute(IG_SIDEBAR_ATTR);
+    parent.setAttribute(IG_SIDEBAR_ATTR, '1');
+    current = parent;
+    parent = current.parentElement;
+    steps += 1;
+  }
+
+  return current;
+}
+
+function tagNativeIgSidebar(settings: NistaSettings): void {
+  // Cleanly untag everything when user re-enables native IG sidebar, disables Nista sidebar, or is on /stories/
+  if (
+    !settings.ux.sidebarEnabled ||
+    settings.ux.showInstagramSidebar ||
+    /^\/stories\//i.test(location.pathname)
+  ) {
+    document.querySelectorAll(`[${IG_SIDEBAR_ATTR}="1"]`).forEach((el) => {
+      el.removeAttribute(IG_SIDEBAR_ATTR);
+    });
+    document.querySelectorAll(`[${IG_DRAWER_ATTR}="1"]`).forEach((el) => {
+      el.removeAttribute(IG_DRAWER_ATTR);
+    });
+    return;
+  }
+
+  const sidebarOffset = settings.ux.sidebarCollapsed
+    ? 64
+    : Math.min(340, Math.max(188, settings.ux.sidebarWidth || 228));
+  const maxLeftEdge = Math.max(320, sidebarOffset + 140);
+
+  // Validate any existing drawer tags (clear if closed, hidden, or detached)
   document.querySelectorAll(`[${IG_DRAWER_ATTR}="1"]`).forEach((el) => {
     if (!(el instanceof HTMLElement)) return;
     const r = el.getBoundingClientRect();
@@ -205,80 +419,124 @@ function tagNativeIgSidebar(settings: NistaSettings): void {
   const dialogsOrFixed = document.querySelectorAll('div');
   for (const el of dialogsOrFixed) {
     if (!(el instanceof HTMLElement)) continue;
-    if (el.closest('#nista-shadow-root-host')) continue;
-    if (el.querySelector('main, div[role="main"]')) continue;
+    if (el.closest('#nista-shadow-root-host, main, div[role="main"]')) continue;
+    if (el.querySelector('main, div[role="main"], a[href^="/direct/t/"]')) continue;
     if (!isDrawerElement(el)) continue;
     const style = window.getComputedStyle(el);
     if (style.position !== 'fixed' && style.position !== 'absolute') continue;
     const r = el.getBoundingClientRect();
-    if (r.width >= 240 && r.width <= 480 && r.height > window.innerHeight * 0.5 && r.left < 380) {
+    if (
+      r.width >= 220 &&
+      r.width <= 480 &&
+      r.height > window.innerHeight * 0.45 &&
+      r.left < sidebarOffset + 260
+    ) {
       el.removeAttribute(IG_SIDEBAR_ATTR);
       el.setAttribute(IG_DRAWER_ATTR, '1');
       break;
     }
   }
 
-  // Keep valid existing sidebar tag (even when display:none makes rect 0x0),
-  // but immediately untag if a drawer/dialog mounted inside it!
-  const existingSidebar = document.querySelector(`[${IG_SIDEBAR_ATTR}="1"]`) as HTMLElement | null;
-  if (existingSidebar) {
+  // Validate existing sidebar tag(s); untag if unsafe, and promote inner rail tags up to outer wrapper
+  document.querySelectorAll(`[${IG_SIDEBAR_ATTR}="1"]`).forEach((el) => {
+    if (!(el instanceof HTMLElement)) return;
     if (
-      existingSidebar.querySelector('main, div[role="main"]') ||
-      existingSidebar.closest('#nista-shadow-root-host') ||
-      hasNestedDrawerOrDialog(existingSidebar)
+      el.querySelector('main, div[role="main"]') ||
+      el.closest('#nista-shadow-root-host') ||
+      el.querySelector('a[href^="/direct/t/"]') ||
+      hasNestedDrawerOrDialog(el)
     ) {
-      existingSidebar.removeAttribute(IG_SIDEBAR_ATTR);
-    } else if (!settings.ux.sidebarEnabled || settings.ux.showInstagramSidebar) {
-      return;
-    } else {
+      el.removeAttribute(IG_SIDEBAR_ATTR);
       return;
     }
-  }
+    promoteSidebarTagToOuterWrapper(el, maxLeftEdge);
+  });
 
-  // Find IG's native left nav rail (supports both collapsed ~72px and expanded ~244-340px rails)
-  const navAnchor =
-    document.querySelector('a[href="/"] svg[aria-label="Home"]') ||
-    document.querySelector('svg[aria-label="Home"]') ||
-    document.querySelector('svg[aria-label="Instagram"]') ||
-    document.querySelector('a[href="/explore/"]');
-  if (!navAnchor) return;
+  // Scan ALL visible IG nav anchors (handles narrow 72px rail, wide 244px rail, fixed rail,
+  // flex sibling rail, border-right rail, localized aria-labels, and dual rails during SPA swaps).
+  const navAnchors = document.querySelectorAll(
+    'nav, div[role="navigation"], svg[aria-label="Instagram"], a[href="/"] svg[aria-label="Home"], a[href="/"], a[href="/explore/"], a[href="/reels/"], a[href="/direct/inbox/"]',
+  );
+  const visitedCandidates = new Set<HTMLElement>();
+  const hasMainOnPage = Boolean(document.querySelector('main, div[role="main"]'));
 
-  let cur: HTMLElement | null = navAnchor.parentElement;
-  let candidate: HTMLElement | null = null;
-  let steps = 0;
-
-  while (cur && cur !== document.body && cur !== document.documentElement && steps < 14) {
+  for (const anchor of navAnchors) {
+    if (!(anchor instanceof HTMLElement || anchor instanceof SVGElement)) continue;
     if (
-      cur.closest('#nista-shadow-root-host') ||
-      cur.querySelector('main, div[role="main"]') ||
-      hasNestedDrawerOrDialog(cur)
+      anchor.closest('#nista-shadow-root-host') ||
+      anchor.closest('main, div[role="main"], article, [role="dialog"]') ||
+      anchor.closest(`[${IG_SIDEBAR_ATTR}="1"]`) ||
+      anchor.closest(`[${DM_SAFE_ATTR}="1"]`)
     ) {
-      break;
+      continue;
     }
-    const r = cur.getBoundingClientRect();
-    const style = window.getComputedStyle(cur);
-    const hasNavItems = Boolean(
-      cur.querySelector('a[href="/explore/"], a[href="/reels/"], a[href="/direct/inbox/"]') ||
-        cur.querySelector('svg[aria-label="Home"], svg[aria-label="Reels"], svg[aria-label="Messages"]'),
-    );
-    if (
-      hasNavItems &&
-      r.width > 36 &&
-      r.width <= 360 &&
-      r.height > window.innerHeight * 0.5 &&
-      r.left < 220
-    ) {
-      candidate = cur;
-      if (style.position === 'fixed' || style.position === 'sticky') {
+    if (isHorizontalTopHeader(anchor as HTMLElement)) continue;
+
+    let cur: HTMLElement | null =
+      anchor instanceof HTMLElement && anchor.matches('nav, div[role="navigation"]')
+        ? anchor
+        : anchor.parentElement;
+    let candidate: HTMLElement | null = null;
+    let steps = 0;
+
+    while (cur && cur !== document.body && cur !== document.documentElement && steps < 20) {
+      if (
+        cur.closest('#nista-shadow-root-host') ||
+        cur.querySelector('main, div[role="main"]') ||
+        cur.querySelector('a[href^="/direct/t/"]') ||
+        hasNestedDrawerOrDialog(cur)
+      ) {
         break;
       }
+
+      const r = cur.getBoundingClientRect();
+      const signals = countIgNavSignals(cur);
+      const isLeftVertical =
+        r.width >= 36 &&
+        r.width <= 400 &&
+        r.height >= window.innerHeight * 0.32 &&
+        r.left < maxLeftEdge;
+
+      const parent = cur.parentElement;
+      if (parent && parent.querySelector('main, div[role="main"]')) {
+        if (signals >= 2 && isLeftVertical) {
+          candidate = cur;
+        }
+        break;
+      }
+
+      const minSignals = hasMainOnPage ? 2 : 3;
+      if (signals >= minSignals && isLeftVertical) {
+        candidate = cur;
+      }
+
+      cur = parent;
+      steps += 1;
     }
-    cur = cur.parentElement;
-    steps += 1;
+
+    if (candidate && !visitedCandidates.has(candidate)) {
+      visitedCandidates.add(candidate);
+      candidate.setAttribute(IG_SIDEBAR_ATTR, '1');
+      promoteSidebarTagToOuterWrapper(candidate, maxLeftEdge);
+    }
   }
 
-  if (candidate) {
-    candidate.setAttribute(IG_SIDEBAR_ATTR, '1');
+  // Also catch Instagram's fixed narrow icon-only rail directly if it escaped the anchor scan
+  if (!hasMainOnPage || document.querySelectorAll(`[${IG_SIDEBAR_ATTR}="1"]`).length === 0) {
+    const fixedEls = document.querySelectorAll('div');
+    for (const el of fixedEls) {
+      if (!(el instanceof HTMLElement)) continue;
+      if (el.closest('#nista-shadow-root-host, main, div[role="main"], [role="dialog"]')) continue;
+      if (el.querySelector('main, div[role="main"], a[href^="/direct/t/"]')) continue;
+      const st = window.getComputedStyle(el);
+      if (st.position !== 'fixed' && st.position !== 'sticky') continue;
+      const r = el.getBoundingClientRect();
+      if (r.left < maxLeftEdge && r.width >= 48 && r.width <= 120 && r.height >= window.innerHeight * 0.65) {
+        if (countIgNavSignals(el) >= 3) {
+          el.setAttribute(IG_SIDEBAR_ATTR, '1');
+        }
+      }
+    }
   }
 }
 
@@ -302,62 +560,103 @@ export async function injectInlineStoryViewerTimes(settings: NistaSettings): Pro
     ) as HTMLElement | undefined;
     if (!viewersDialog) return;
 
-    const allRecords = await getAllStoryViewers(500);
+    const allRecords = await getAllStoryViewers(1000);
     if (!allRecords.length) return;
 
-    // Map latest record per lowercase username for crisp inline display
+    // Extract active storyId from URL if present (/stories/<user>/<storyId>/)
+    const urlStoryMatch = location.pathname.match(/^\/stories\/[^/]+\/(\d+)/i);
+    const activeStoryId = urlStoryMatch?.[1];
+
+    // Prefer records from the active storyId; fall back to latest per username
     const byUser = new Map<string, (typeof allRecords)[number]>();
     for (const rec of allRecords) {
+      if (activeStoryId && rec.storyId !== activeStoryId) continue;
       const k = rec.username.toLowerCase();
       if (!byUser.has(k) || rec.firstDetectedAt > (byUser.get(k)?.firstDetectedAt ?? 0)) {
         byUser.set(k, rec);
       }
     }
+    if (byUser.size === 0) {
+      for (const rec of allRecords) {
+        const k = rec.username.toLowerCase();
+        if (!byUser.has(k) || rec.firstDetectedAt > (byUser.get(k)?.firstDetectedAt ?? 0)) {
+          byUser.set(k, rec);
+        }
+      }
+    }
 
+    // Remove any duplicate/stale badges first and ensure 1 clean right-aligned timestamp per viewer row
+    const seenRows = new Set<HTMLElement>();
+    const seenUsers = new Set<string>();
     const links = viewersDialog.querySelectorAll('a[href^="/"]');
+
     for (const link of links) {
       const href = link.getAttribute('href') || '';
       const m = href.match(/^\/([A-Za-z0-9._]+)\/?$/);
       const uname = m?.[1]?.toLowerCase();
-      if (!uname) continue;
+      if (!uname || seenUsers.has(uname)) continue;
       const rec = byUser.get(uname);
       if (!rec) continue;
 
-      // Climb to the horizontal row container representing this viewer item
+      // Climb to the single viewer row container (stops before climbing into the list containing >1 distinct user)
       let row: HTMLElement | null = link.parentElement;
+      let candidate: HTMLElement | null = null;
       let depth = 0;
-      while (row && row !== viewersDialog && depth < 5) {
+      while (row && row !== viewersDialog && depth < 8) {
+        const distinctUserHrefs = new Set(
+          Array.from(row.querySelectorAll('a[href^="/"]'))
+            .map((a) => (a.getAttribute('href') || '').toLowerCase())
+            .filter((h) => /^\/[a-z0-9._]+\/?$/.test(h)),
+        );
+        if (distinctUserHrefs.size > 1) break;
         const r = row.getBoundingClientRect();
-        const style = window.getComputedStyle(row);
-        if (style.display === 'flex' && r.width > 200 && r.height >= 42 && r.height <= 90) {
-          break;
+        if (r.width >= 180 && r.height >= 36 && r.height <= 96) {
+          candidate = row;
         }
         row = row.parentElement;
         depth += 1;
       }
-      if (!row || row === viewersDialog) continue;
 
-      const labelText =
-        settings.vault.trackLikeChanges && rec.unlikedAt
-          ? `${formatCompactDate(rec.firstDetectedAt, settings.ux.exactDate24h)} · unliked`
-          : formatCompactDate(rec.firstDetectedAt, settings.ux.exactDate24h);
+      if (!candidate || seenRows.has(candidate)) continue;
+      seenRows.add(candidate);
+      seenUsers.add(uname);
 
-      let badge = row.querySelector('.nista-viewer-time') as HTMLElement | null;
+      // Deduplicate any stray badges inside this viewer row
+      const existingBadges = Array.from(candidate.querySelectorAll('.nista-viewer-time'));
+      existingBadges.slice(1).forEach((b) => b.remove());
+
+      // Live heart cross-check: NEVER show "unliked" if IG currently displays a red heart on this row
+      const hasLiveRedHeart = Boolean(
+        candidate.querySelector(
+          'svg[fill="#ff3040"], svg[fill="rgb(255, 48, 64)"], path[fill="#ff3040"], path[fill="rgb(255, 48, 64)"], [style*="255, 48, 64"], [style*="#ff3040"]',
+        ),
+      );
+      const showUnliked =
+        settings.vault.trackLikeChanges &&
+        Boolean(rec.unlikedAt) &&
+        !rec.liked &&
+        !hasLiveRedHeart;
+
+      const ts = formatCompactDate(rec.firstDetectedAt, settings.ux.exactDate24h, settings.ux.timeZone);
+      const labelText = showUnliked ? `${ts} · unliked` : ts;
+
+      if (window.getComputedStyle(candidate).position === 'static') {
+        candidate.style.position = 'relative';
+      }
+
+      let badge = existingBadges[0] as HTMLElement | undefined;
       if (!badge) {
         badge = document.createElement('span');
         badge.className = 'nista-viewer-time';
-        row.appendChild(badge);
+        candidate.appendChild(badge);
       }
       if (badge.textContent !== labelText) {
         badge.textContent = labelText;
-        badge.title = rec.unlikedAt
-          ? `First seen: ${formatCompactDate(rec.firstDetectedAt, settings.ux.exactDate24h)} · Unliked: ${formatCompactDate(rec.unlikedAt, settings.ux.exactDate24h)}`
-          : `First detected viewing: ${formatCompactDate(rec.firstDetectedAt, settings.ux.exactDate24h)}`;
-        if (settings.vault.trackLikeChanges && rec.unlikedAt) {
-          badge.classList.add('unliked');
-        } else {
-          badge.classList.remove('unliked');
-        }
+        badge.title = showUnliked && rec.unlikedAt
+          ? `Seen: ${ts} · Unliked: ${formatCompactDate(rec.unlikedAt, settings.ux.exactDate24h, settings.ux.timeZone)}`
+          : `Seen: ${ts}`;
+        if (showUnliked) badge.classList.add('unliked');
+        else badge.classList.remove('unliked');
       }
     }
   } finally {
@@ -474,72 +773,178 @@ export function ensureDmSafeObserver(): void {
   observer.observe(document.body, { childList: true, subtree: true });
 }
 
-function injectAddStoryTrayButton(callbacks: OverlayCallbacks): void {
-  const existingBtn = document.getElementById(ADD_STORY_BTN_ID);
-  const existingLi = document.getElementById(ADD_STORY_LI_ID);
+const ADD_STORY_SLOT_PX = 88;
+let trayRafId: number | null = null;
+let trayRafUntil = 0;
 
-  if (location.pathname !== '/') {
-    existingLi?.remove();
-    existingBtn?.remove();
-    return;
-  }
+function getStoriesTrayScrollPx(): { px: number; hasBackArrow: boolean } {
+  const rowHost = document.getElementById('nista-add-story-tray-row');
+  if (!rowHost) return { px: 0, hasBackArrow: false };
 
-  const storyItems = Array.from(
-    document.querySelectorAll(
-      '[role="button"][aria-label^="Story by"], button[aria-label^="Story by"], a[href^="/stories/"]',
-    ),
-  ).filter((el) => {
-    if (!(el instanceof HTMLElement)) return false;
-    if (el.closest(`article, [${DM_SAFE_ATTR}="1"], #nista-shadow-root-host`)) return false;
-    const r = el.getBoundingClientRect();
-    return r.width >= 40 && r.height >= 40 && r.top >= 0 && r.top < 280;
-  });
+  let maxPx = 0;
+  let hasBackArrow = false;
 
-  if (!storyItems.length) return;
-
-  const firstStory = storyItems[0] as HTMLElement;
-  const ul = firstStory.closest('ul');
-  let tray: HTMLElement | null = ul as HTMLElement | null;
-
-  if (!tray) {
-    let cur = firstStory.parentElement;
-    let steps = 0;
-    while (cur && cur !== document.body && steps < 5) {
-      const style = window.getComputedStyle(cur);
-      if (
-        (style.display === 'flex' || style.display === 'inline-flex') &&
-        cur.children.length >= 2 &&
-        !cur.closest(`article, [${DM_SAFE_ATTR}="1"]`)
-      ) {
-        tray = cur;
-        break;
-      }
-      cur = cur.parentElement;
-      steps += 1;
+  const backBtns = Array.from(
+    rowHost.querySelectorAll('button[aria-label="Go back"], button[aria-label="Previous"]'),
+  );
+  for (const b of backBtns) {
+    if (!(b instanceof HTMLElement)) continue;
+    const r = b.getBoundingClientRect();
+    const st = window.getComputedStyle(b);
+    if (
+      r.width > 0 &&
+      r.height > 0 &&
+      st.visibility !== 'hidden' &&
+      st.display !== 'none' &&
+      Number.parseFloat(st.opacity || '1') > 0.05
+    ) {
+      hasBackArrow = true;
+      break;
     }
   }
 
-  if (!tray) return;
+  const scrollers = Array.from(rowHost.querySelectorAll('div, ul'));
+  for (const el of scrollers) {
+    if (!(el instanceof HTMLElement)) continue;
+    if (el.id === ADD_STORY_WRAP_ID || el.closest(`#${ADD_STORY_WRAP_ID}`)) continue;
+    if (el.scrollLeft > maxPx) maxPx = el.scrollLeft;
+    const tr = window.getComputedStyle(el).transform;
+    if (tr && tr !== 'none') {
+      const m = tr.match(/matrix\(([^)]+)\)/);
+      if (m?.[1]) {
+        const parts = m[1].split(',').map((s) => Number.parseFloat(s.trim()));
+        if (parts.length >= 6 && Number.isFinite(parts[4]) && parts[4]! < 0) {
+          const tx = -parts[4]!;
+          if (tx > maxPx) maxPx = tx;
+        }
+      }
+    }
+  }
 
-  if (existingBtn && tray.contains(existingBtn)) {
+  return { px: maxPx, hasBackArrow };
+}
+
+function syncAddStoryTrayVisibility(): void {
+  const wrap = document.getElementById(ADD_STORY_WRAP_ID) as HTMLElement | null;
+  if (!wrap || !wrap.classList.contains('inline-tray')) return;
+  const { px, hasBackArrow } = getStoriesTrayScrollPx();
+  // Move pixel-for-pixel in real time with the tray's actual scroll/translateX offset
+  const rawShift = px > 1 ? px : hasBackArrow ? ADD_STORY_SLOT_PX : 0;
+  const shift = Math.min(ADD_STORY_SLOT_PX, Math.max(0, rawShift));
+  const remaining = ADD_STORY_SLOT_PX - shift;
+  const opacity = Math.max(0, Math.min(1, 1 - shift / (ADD_STORY_SLOT_PX * 0.72)));
+  const hidden = remaining <= 2;
+
+  wrap.style.setProperty('width', `${remaining}px`, 'important');
+  wrap.style.setProperty('max-width', `${remaining}px`, 'important');
+  wrap.style.setProperty('margin-left', hidden ? '-8px' : '0px', 'important');
+  wrap.style.setProperty('opacity', String(opacity), 'important');
+  wrap.style.setProperty('transform', `translateX(${-shift}px)`, 'important');
+  wrap.style.setProperty('pointer-events', hidden || opacity < 0.15 ? 'none' : 'auto', 'important');
+  wrap.classList.toggle('is-scrolled-away', hidden);
+  wrap.setAttribute('aria-hidden', hidden ? 'true' : 'false');
+}
+
+function kickStoriesTrayRaf(durationMs = 650): void {
+  trayRafUntil = Math.max(trayRafUntil, performance.now() + durationMs);
+  if (trayRafId !== null) return;
+  const tick = () => {
+    syncAddStoryTrayVisibility();
+    if (performance.now() < trayRafUntil) {
+      trayRafId = window.requestAnimationFrame(tick);
+    } else {
+      trayRafId = null;
+      syncAddStoryTrayVisibility();
+    }
+  };
+  trayRafId = window.requestAnimationFrame(tick);
+}
+
+function bindStoriesTrayScrollWatch(rowHost: HTMLElement): void {
+  if (rowHost.getAttribute('data-nista-tray-watch') === '1') return;
+  rowHost.setAttribute('data-nista-tray-watch', '1');
+  const kick = () => kickStoriesTrayRaf(700);
+  rowHost.addEventListener('click', kick, true);
+  rowHost.addEventListener('pointerdown', kick, { passive: true, capture: true });
+  rowHost.addEventListener('wheel', kick, { passive: true, capture: true });
+  rowHost.addEventListener('scroll', () => {
+    syncAddStoryTrayVisibility();
+    kickStoriesTrayRaf(320);
+  }, { passive: true, capture: true });
+
+  // Watch inline style (translateX) & childList (Go back arrow mounting/unmounting) instantaneously
+  // (ignore our own mutations on #nista-add-story-top-wrap so we never re-trigger ourselves!)
+  const mo = new MutationObserver((mutations) => {
+    const wrap = document.getElementById(ADD_STORY_WRAP_ID);
+    const hasForeign = mutations.some((m) => !wrap || (m.target !== wrap && !wrap.contains(m.target)));
+    if (!hasForeign) return;
+    syncAddStoryTrayVisibility();
+    kickStoriesTrayRaf(500);
+  });
+  mo.observe(rowHost, {
+    subtree: true,
+    attributes: true,
+    attributeFilter: ['style', 'class', 'aria-hidden'],
+    childList: true,
+  });
+}
+
+function injectAddStoryTrayButton(callbacks: OverlayCallbacks): void {
+  // Clean up any legacy tray-inserted button so we never show duplicates
+  document.getElementById(ADD_STORY_LI_ID)?.remove();
+  document.querySelectorAll('.nista-add-story-item').forEach((n) => n.remove());
+
+  if (location.pathname !== '/') {
+    document.getElementById(ADD_STORY_WRAP_ID)?.remove();
     return;
   }
-  existingLi?.remove();
-  existingBtn?.remove();
+
+  const mainEl = (document.querySelector('main') || document.querySelector('div[role="main"]')) as HTMLElement | null;
+  if (!mainEl) return;
+
+  // Check if IG's Stories tray is currently visible at the top of /
+  const storyCircle = Array.from(
+    mainEl.querySelectorAll('[role="button"][aria-label^="Story by"], button[aria-label^="Story by"], a[href^="/stories/"]'),
+  ).find((el) => {
+    if (!(el instanceof HTMLElement)) return false;
+    if (el.closest('article, #nista-shadow-root-host')) return false;
+    const r = el.getBoundingClientRect();
+    return r.width >= 40 && r.height >= 40 && r.top >= 0 && r.top < 260;
+  }) as HTMLElement | undefined;
+
+  const existingWrap = document.getElementById(ADD_STORY_WRAP_ID);
+  const existingRow = document.getElementById('nista-add-story-tray-row');
+  if (
+    existingWrap &&
+    existingWrap.isConnected &&
+    mainEl.contains(existingWrap) &&
+    document.querySelectorAll(`#${ADD_STORY_WRAP_ID}`).length === 1 &&
+    // If Stories tray appeared after we placed fallback below/above, re-mount inline right beside the tray!
+    (!storyCircle || (existingRow && existingRow.contains(existingWrap)))
+  ) {
+    if (existingRow) bindStoriesTrayScrollWatch(existingRow);
+    syncAddStoryTrayVisibility();
+    return;
+  }
+  document.querySelectorAll(`#${ADD_STORY_WRAP_ID}`).forEach((n) => n.remove());
+
+  const wrap = document.createElement('div');
+  wrap.id = ADD_STORY_WRAP_ID;
+  wrap.className = 'nista-add-story-top-wrap';
 
   const btn = document.createElement('button');
   btn.id = ADD_STORY_BTN_ID;
   btn.type = 'button';
-  btn.className = 'nista-add-story-item';
-  btn.title = 'Add Story (Story Studio)';
+  btn.className = 'nista-add-story-top-btn';
+  btn.title = 'Add Story — Upload, Caption, Schedule (Nista)';
   btn.setAttribute('aria-label', 'Add Story');
 
   const ring = document.createElement('span');
-  ring.className = 'nista-add-story-ring';
+  ring.className = 'nista-add-story-top-ring';
   ring.innerHTML = SVG_PLUS;
 
   const label = document.createElement('span');
-  label.className = 'nista-add-story-label';
+  label.className = 'nista-add-story-top-label';
   label.textContent = 'Add Story';
 
   btn.appendChild(ring);
@@ -552,19 +957,51 @@ function injectAddStoryTrayButton(callbacks: OverlayCallbacks): void {
     callbacks.onOpenStoryStudio?.();
   });
 
-  if (tray.tagName === 'UL') {
-    const li = document.createElement('li');
-    li.id = ADD_STORY_LI_ID;
-    Object.assign(li.style, {
-      listStyle: 'none',
-      display: 'inline-flex',
-      flexShrink: '0',
-      alignItems: 'flex-start',
-    });
-    li.appendChild(btn);
-    tray.prepend(li);
+  wrap.appendChild(btn);
+
+  if (storyCircle) {
+    // Walk up to the tray's row container (usually section/div holding the horizontal scroll list)
+    let trayBox: HTMLElement | null = storyCircle.closest('ul') || storyCircle.parentElement;
+    while (trayBox && trayBox !== mainEl && trayBox.parentElement && trayBox.parentElement !== mainEl) {
+      const r = trayBox.getBoundingClientRect();
+      if (r.width >= 300 && r.height >= 70 && r.height <= 170) break;
+      trayBox = trayBox.parentElement;
+    }
+    if (trayBox && trayBox.parentElement) {
+      const parent = trayBox.parentElement;
+      // Place directly before trayBox in a clean inline row without hiding or altering virtualized <li> items
+      let rowHost = document.getElementById('nista-add-story-tray-row') as HTMLElement | null;
+      if (!rowHost) {
+        rowHost = document.createElement('div');
+        rowHost.id = 'nista-add-story-tray-row';
+        rowHost.className = 'nista-add-story-tray-row';
+        parent.insertBefore(rowHost, trayBox);
+        rowHost.appendChild(wrap);
+        rowHost.appendChild(trayBox);
+      } else {
+        rowHost.prepend(wrap);
+      }
+      wrap.classList.add('inline-tray');
+      bindStoriesTrayScrollWatch(rowHost);
+      syncAddStoryTrayVisibility();
+      return;
+    }
+  }
+
+  // Fallback when no Stories tray is rendered: pin right at the very top-left above the first post
+  // (never buried under a tall blank spacer!)
+  wrap.classList.add('no-tray-top');
+  const firstArticle = mainEl.querySelector('article');
+  const feedCol = firstArticle?.parentElement;
+  if (feedCol && feedCol !== mainEl && mainEl.contains(feedCol)) {
+    const parentStyle = feedCol.parentElement ? window.getComputedStyle(feedCol.parentElement) : null;
+    if (parentStyle && parentStyle.display === 'flex' && parentStyle.flexDirection === 'row') {
+      feedCol.prepend(wrap);
+    } else {
+      feedCol.insertAdjacentElement('beforebegin', wrap);
+    }
   } else {
-    tray.prepend(btn);
+    mainEl.prepend(wrap);
   }
 }
 
@@ -630,8 +1067,13 @@ export function scanAndInjectMediaToolbars(settings: NistaSettings, callbacks: O
     // Subtle chevron for Photo/Video/Audio/Folder picker
     wrap.appendChild(
       makeBtn('nista-inline-btn', SVG_MORE, 'Download options (Photo / Video / Folder)', async (ev) => {
+        // Capture anchorRect synchronously BEFORE await (ev.currentTarget becomes null after yield)
+        const anchorEl = ev.currentTarget as HTMLElement | null;
+        const anchorRect =
+          anchorEl?.getBoundingClientRect() ??
+          new DOMRect(window.innerWidth / 2, window.innerHeight / 2, 0, 0);
         const ctx = await resolveMediaContextFromElement(art);
-        callbacks.onOpenDownloadMenu(ctx, (ev.currentTarget as HTMLElement).getBoundingClientRect());
+        callbacks.onOpenDownloadMenu(ctx, anchorRect);
       }),
     );
 
@@ -666,9 +1108,8 @@ export function scanAndInjectMediaToolbars(settings: NistaSettings, callbacks: O
   }
 }
 
-export function bindProfileZoom(_settings: NistaSettings, callbacks: OverlayCallbacks): void {
+export function bindProfileZoom(settings: NistaSettings, callbacks: OverlayCallbacks): void {
   // Never hijack profile picture clicks — clicking the avatar must open the user's Story natively!
-  // Clean up any legacy attribute/cursor from older builds.
   document.querySelectorAll(`[${PFP_ATTR}]`).forEach((el) => {
     if (el instanceof HTMLElement) {
       el.removeAttribute(PFP_ATTR);
@@ -679,44 +1120,140 @@ export function bindProfileZoom(_settings: NistaSettings, callbacks: OverlayCall
 
   const username = extractUsernameFromPath(location.pathname);
   const existing = document.getElementById(PROFILE_DL_BTN_ID);
+  const existingStrip = document.getElementById('nista-profile-meta-strip');
   if (!username) {
     existing?.remove();
+    existingStrip?.remove();
     return;
   }
 
-  if (existing && existing.getAttribute('data-username') === username) {
-    return;
+  const normalized = username.toLowerCase();
+  const isAutoSaved = settings.downloads.autoSaveStoryUsers.includes(normalized);
+
+  // Keep auto-save pill state synced even if already mounted
+  if (existingStrip && existingStrip.getAttribute('data-username') === username) {
+    const toggleBtn = existingStrip.querySelector('[data-role="autosave"]') as HTMLButtonElement | null;
+    if (toggleBtn) {
+      toggleBtn.classList.toggle('is-on', isAutoSaved);
+      toggleBtn.textContent = isAutoSaved ? 'Auto-save ON' : 'Auto-save stories';
+      toggleBtn.setAttribute('aria-pressed', isAutoSaved ? 'true' : 'false');
+    }
   }
-  existing?.remove();
 
   const header = document.querySelector('main header, header');
   if (!header) return;
 
-  // Locate the profile username heading row (h2 / h1) inside <header>
   const heading = header.querySelector('h2, h1') as HTMLElement | null;
   if (!heading) return;
   const anchorRow = heading.parentElement;
   if (!anchorRow) return;
 
-  const btn = document.createElement('button');
-  btn.id = PROFILE_DL_BTN_ID;
-  btn.type = 'button';
-  btn.className = 'nista-profile-dl-btn';
-  btn.setAttribute('data-username', username);
-  btn.title = `Download @${username}'s stories, highlights, photos, reels & auto-save`;
-  btn.setAttribute('aria-label', `Download options for ${username}`);
-  btn.innerHTML = SVG_DOWNLOAD_ONE;
-  btn.addEventListener('click', (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    callbacks.onOpenProfileDownload?.(username);
-  });
+  // Bare native download icon right beside the username
+  if (!existing || existing.getAttribute('data-username') !== username) {
+    existing?.remove();
+    const btn = document.createElement('button');
+    btn.id = PROFILE_DL_BTN_ID;
+    btn.type = 'button';
+    btn.className = 'nista-profile-dl-btn';
+    btn.setAttribute('data-username', username);
+    btn.title = `Download @${username}'s posts, carousels, reels, stories & highlights`;
+    btn.setAttribute('aria-label', `Download options for ${username}`);
+    btn.innerHTML = SVG_DOWNLOAD_ONE;
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      callbacks.onOpenProfileDownload?.(username);
+    });
+    anchorRow.insertBefore(btn, heading.nextSibling);
+  }
 
-  // Insert neatly right beside the username/actions row
-  anchorRow.insertBefore(btn, heading.nextSibling);
+  // Native Instagram-font profile info & direct Auto-save Stories strip tucked cleanly inside <header>
+  if (!existingStrip || existingStrip.getAttribute('data-username') !== username) {
+    existingStrip?.remove();
+    const strip = document.createElement('div');
+    strip.id = 'nista-profile-meta-strip';
+    strip.className = 'nista-profile-meta-strip';
+    strip.setAttribute('data-username', username);
+
+    const headerText = header.textContent || '';
+    const isPrivate = /this account is private/i.test(headerText);
+    const hasVerified = Boolean(header.querySelector('svg[aria-label="Verified"]'));
+    const infoSpan = document.createElement('span');
+    infoSpan.className = 'nista-profile-meta-text';
+    infoSpan.textContent = `${isPrivate ? 'Private' : 'Public'}${hasVerified ? ' · Verified' : ''}`;
+
+    const autoBtn = document.createElement('button');
+    autoBtn.type = 'button';
+    autoBtn.dataset.role = 'autosave';
+    autoBtn.className = `nista-profile-pill-btn${isAutoSaved ? ' is-on' : ''}`;
+    autoBtn.textContent = isAutoSaved ? 'Auto-save ON' : 'Auto-save stories';
+    autoBtn.setAttribute('aria-pressed', isAutoSaved ? 'true' : 'false');
+    autoBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const nextState = autoBtn.getAttribute('aria-pressed') !== 'true';
+      autoBtn.classList.toggle('is-on', nextState);
+      autoBtn.textContent = nextState ? 'Auto-save ON' : 'Auto-save stories';
+      autoBtn.setAttribute('aria-pressed', nextState ? 'true' : 'false');
+      window.dispatchEvent(
+        new CustomEvent('nista:toggle-autosave-user', {
+          detail: { username: normalized, enabled: nextState },
+        }),
+      );
+    });
+
+    const dlPill = document.createElement('button');
+    dlPill.type = 'button';
+    dlPill.className = 'nista-profile-pill-btn';
+    dlPill.textContent = 'Download media';
+    dlPill.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      callbacks.onOpenProfileDownload?.(username);
+    });
+
+    strip.appendChild(infoSpan);
+    strip.appendChild(autoBtn);
+    strip.appendChild(dlPill);
+
+    // Mount cleanly inside the header section below username/bio info
+    const hostCol = heading.closest('section') || header;
+    hostCol.appendChild(strip);
+  }
+}
+
+function findNativeDmHeaderActionsGroup(): HTMLElement | null {
+  const svgs = Array.from(
+    document.querySelectorAll(
+      'svg[aria-label*="Audio call" i], svg[aria-label*="Voice call" i], svg[aria-label*="Video call" i], svg[aria-label*="Conversation information" i], svg[aria-label*="Thread details" i]',
+    ),
+  );
+  for (const svg of svgs) {
+    if (svg.closest('#nista-shadow-root-host, #nista-dm-header-controls')) continue;
+    const r = svg.getBoundingClientRect();
+    if (r.top < 0 || r.top > 120 || r.right < window.innerWidth - 360) continue;
+    let cur = svg.parentElement;
+    for (let i = 0; cur && cur !== document.body && i < 6; i += 1) {
+      const cr = cur.getBoundingClientRect();
+      const st = window.getComputedStyle(cur);
+      if (
+        st.display === 'flex' &&
+        st.flexDirection !== 'column' &&
+        cr.width >= 60 &&
+        cr.width <= 260 &&
+        cr.height <= 64 &&
+        cur.querySelectorAll('svg').length >= 2
+      ) {
+        return cur;
+      }
+      cur = cur.parentElement;
+    }
+  }
+  return null;
 }
 
 export function injectDmHeaderControls(settings: NistaSettings, callbacks: OverlayCallbacks): void {
+  bindDmScheduleSlashCommand();
   const threadId = extractThreadIdFromPath(location.pathname);
   const existing = document.getElementById(DM_BAR_ID);
   if (!threadId) {
@@ -724,11 +1261,15 @@ export function injectDmHeaderControls(settings: NistaSettings, callbacks: Overl
     return;
   }
 
+  const nativeGroup = findNativeDmHeaderActionsGroup();
+  const isInlineMounted = Boolean(existing && nativeGroup && nativeGroup.contains(existing));
   const isAllowed = settings.ghost.allowedThreadIds.includes(threadId);
+
   if (
     existing &&
     existing.getAttribute('data-thread') === threadId &&
-    existing.getAttribute('data-allowed') === String(isAllowed)
+    existing.getAttribute('data-allowed') === String(isAllowed) &&
+    (isInlineMounted || !nativeGroup)
   ) {
     return;
   }
@@ -739,17 +1280,48 @@ export function injectDmHeaderControls(settings: NistaSettings, callbacks: Overl
   bar.setAttribute('data-thread', threadId);
   bar.setAttribute('data-allowed', String(isAllowed));
   bar.setAttribute(DM_SAFE_ATTR, '1');
-  Object.assign(bar.style, {
-    position: 'fixed',
-    top: '14px',
-    right: '20px',
-    zIndex: '99990',
-    display: 'inline-flex',
-    alignItems: 'center',
-    gap: '4px',
-  });
 
-  // Clean bare monochrome symbols (zero boxy pill backgrounds)
+  if (nativeGroup) {
+    // Dock cleanly INLINE immediately left of IG's Call / Video / Info icons — zero overlap, zero background!
+    Object.assign(bar.style, {
+      position: 'static',
+      display: 'inline-flex',
+      alignItems: 'center',
+      gap: '8px',
+      marginRight: '10px',
+      background: 'transparent',
+      border: 'none',
+      padding: '0',
+      flexShrink: '0',
+    });
+  } else {
+    // Safe fallback parked clearly left of IG's 3 right-hand header icons
+    Object.assign(bar.style, {
+      position: 'fixed',
+      top: '18px',
+      right: '148px',
+      zIndex: '99990',
+      display: 'inline-flex',
+      alignItems: 'center',
+      gap: '8px',
+      background: 'transparent',
+    });
+  }
+
+  // Clean bare monochrome translucent symbols (zero background box)
+  const scheduleBtn = makeBtn(
+    'nista-inline-btn',
+    SVG_CLOCK,
+    'Schedule message (/schedule) — Ghost-safe',
+    () => {
+      window.dispatchEvent(
+        new CustomEvent('nista:open-schedule-dm', {
+          detail: { threadId, recipientName: getDmRecipientName() },
+        }),
+      );
+    },
+  );
+
   const markBtn = makeBtn(
     'nista-inline-btn',
     SVG_CHECK_DOUBLE,
@@ -764,9 +1336,15 @@ export function injectDmHeaderControls(settings: NistaSettings, callbacks: Overl
     () => callbacks.onToggleThreadAllow(threadId),
   );
 
+  bar.appendChild(scheduleBtn);
   bar.appendChild(markBtn);
   bar.appendChild(allowBtn);
-  document.body.appendChild(bar);
+
+  if (nativeGroup) {
+    nativeGroup.insertBefore(bar, nativeGroup.firstChild);
+  } else {
+    document.body.appendChild(bar);
+  }
 }
 
 export async function renderDeletedMessagesBanner(settings: NistaSettings): Promise<void> {

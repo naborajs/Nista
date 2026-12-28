@@ -24,6 +24,8 @@ export default defineContentScript({
     let settings: GhostSettings = structuredClone(DEFAULT_SETTINGS.ghost);
     const allowTokens = new Map<string, { expiresAt: number; reason: 'manual' | 'reply' }>();
     let allowStorySeenUntil = 0;
+    let allowStorySeenReason: 'manual' | 'like' = 'manual';
+    const lastReportAt = new Map<string, number>();
 
     const health: HookHealth = {
       fetch: false,
@@ -48,6 +50,23 @@ export default defineContentScript({
       detail: string,
       threadId?: string,
     ) => {
+      // Throttle noisy continuous telemetry logs (/logging_client_events, /ads/track) and
+      // unrecognized WS warnings so the extension badge and 60-item Diagnostics buffer stay signal-rich.
+      // NOTE: Every matching request is still 100% blocked before this helper is called.
+      const isNoisyTelemetry =
+        action === 'blocked' &&
+        category === 'reels_watch' &&
+        /\/logging_client_events|\/api\/v1\/ads\/track/i.test(detail);
+      const isWsWarning = action === 'warning' && category === 'strict_guard';
+      if (isNoisyTelemetry || isWsWarning) {
+        const key = `${category}:${action}:${detail}`;
+        const now = Date.now();
+        const prev = lastReportAt.get(key) ?? 0;
+        const intervalMs = isNoisyTelemetry ? 30_000 : 10_000;
+        if (now - prev < intervalMs) return;
+        lastReportAt.set(key, now);
+      }
+
       emitMainToIso({
         kind: 'ghost_event',
         event: {
@@ -120,14 +139,239 @@ export default defineContentScript({
     const shouldAllowReadReceipt = (category: GhostCategory, threadId?: string): 'manual' | 'reply' | 'like' | null => {
       if (category === 'story_seen') {
         if (Date.now() < allowStorySeenUntil) {
+          const reason = allowStorySeenReason;
           allowStorySeenUntil = 0;
-          return 'manual';
+          allowStorySeenReason = 'manual';
+          return reason;
         }
         return null;
       }
       if (category !== 'dm_seen') return null;
       if (isThreadAllowedByUser(threadId)) return 'manual';
       return consumeAllowToken(threadId);
+    };
+
+    const allowedAction = (
+      reason: 'manual' | 'reply' | 'like',
+    ): 'allowed_reply' | 'allowed_manual' | 'allowed_like' =>
+      reason === 'reply' ? 'allowed_reply' : reason === 'like' ? 'allowed_like' : 'allowed_manual';
+
+    const allowedDetail = (category: GhostCategory, reason: 'manual' | 'reply' | 'like', layer = '') => {
+      const prefix = layer ? `${layer} ` : '';
+      if (category === 'story_seen') {
+        return reason === 'like'
+          ? `Allowed ${prefix}story view (auto-view on like)`
+          : `Allowed ${prefix}story view (manual eye click)`;
+      }
+      return `Allowed ${prefix}DM seen (${reason})`;
+    };
+
+    // Read live Instagram React Fiber props in MAIN world to extract progressive fbcdn.net .mp4
+    // & max-res image_versions2 even when <video>.src is a blob: MSE stream or URL has no Story ID!
+    const resolveActiveMediaFromFiber = (isStory: boolean, targetMediaId?: string) => {
+      const isHttp = (u: unknown): u is string =>
+        typeof u === 'string' && /^https?:\/\//i.test(u);
+
+      const pickMaxFromArr = (arr: unknown): string | undefined => {
+        if (!Array.isArray(arr)) return undefined;
+        let bestUrl: string | undefined;
+        let bestScore = -1;
+        let bestW = -1;
+        for (const it of arr) {
+          if (!it || typeof it !== 'object') continue;
+          const r = it as Record<string, unknown>;
+          const u = isHttp(r.url) ? r.url : isHttp(r.src) ? r.src : undefined;
+          if (!u) continue;
+          const w = Number(r.width ?? r.config_width ?? 0) || 0;
+          const h = Number(r.height ?? r.config_height ?? 0) || 0;
+          const score = w * h || 1;
+          if (score > bestScore || (score === bestScore && w > bestW)) {
+            bestScore = score;
+            bestW = w;
+            bestUrl = u;
+          }
+        }
+        return bestUrl;
+      };
+
+      // Pick the primary visible video or image element on screen
+      const videos = Array.from(document.querySelectorAll('video')).filter((v) => {
+        const r = v.getBoundingClientRect();
+        return r.width >= 160 && r.height >= 160 && r.bottom > 0 && r.top < window.innerHeight;
+      });
+      const cx = window.innerWidth / 2;
+      let anchor: HTMLElement | null = null;
+      if (videos.length > 0) {
+        videos.sort((a, b) => {
+          const ra = a.getBoundingClientRect();
+          const rb = b.getBoundingClientRect();
+          if (isStory) {
+            return Math.abs(ra.left + ra.width / 2 - cx) - Math.abs(rb.left + rb.width / 2 - cx);
+          }
+          return rb.width * rb.height - ra.width * ra.height;
+        });
+        anchor = videos[0] || null;
+      } else {
+        const imgs = Array.from(document.querySelectorAll('img')).filter((im) => {
+          if (im.alt?.toLowerCase().includes('profile picture')) return false;
+          const r = im.getBoundingClientRect();
+          return r.width >= 180 && r.height >= 180 && r.bottom > 0 && r.top < window.innerHeight;
+        });
+        imgs.sort((a, b) => {
+          const ra = a.getBoundingClientRect();
+          const rb = b.getBoundingClientRect();
+          return Math.abs(ra.left + ra.width / 2 - cx) - Math.abs(rb.left + rb.width / 2 - cx);
+        });
+        anchor = imgs[0] || null;
+      }
+
+      if (!anchor) return {};
+
+      const domKeys = Object.keys(anchor);
+      const fiberKey = domKeys.find(
+        (k) => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$'),
+      );
+      if (!fiberKey) return {};
+
+      let fiber = (anchor as unknown as Record<string, unknown>)[fiberKey] as
+        | { memoizedProps?: unknown; memoizedState?: unknown; return?: unknown }
+        | null
+        | undefined;
+
+      let videoUrl: string | undefined;
+      let imageUrl: string | undefined;
+      let userId: string | undefined;
+      let mediaId: string | undefined;
+      const seen = new WeakSet<object>();
+
+      const isClipsUrlOnStory = (u: string): boolean => {
+        if (!isStory) return false;
+        try {
+          const efg = new URL(u).searchParams.get('efg');
+          if (!efg) return false;
+          const decoded = atob(efg.replace(/-/g, '+').replace(/_/g, '/'));
+          return decoded.includes('INSTAGRAM.CLIPS') || decoded.includes('.CLIPS.');
+        } catch {
+          return false;
+        }
+      };
+
+      const inspectObj = (root: unknown, maxDepth: number) => {
+        if (!root || typeof root !== 'object') return;
+        const queue: Array<{ obj: unknown; depth: number; itemId?: string; isStoryObj?: boolean }> = [
+          { obj: root, depth: 0 },
+        ];
+        let steps = 0;
+        while (queue.length > 0 && steps < 420) {
+          const cur = queue.shift()!;
+          steps += 1;
+          const val = cur.obj;
+          if (!val || typeof val !== 'object') continue;
+          if (seen.has(val as object)) continue;
+          seen.add(val as object);
+
+          if (Array.isArray(val)) {
+            if (cur.depth < maxDepth) {
+              for (let i = 0; i < Math.min(val.length, 30); i += 1) {
+                queue.push({ obj: val[i], depth: cur.depth + 1, itemId: cur.itemId, isStoryObj: cur.isStoryObj });
+              }
+            }
+            continue;
+          }
+
+          const rec = val as Record<string, unknown>;
+          const rawId =
+            typeof rec.pk === 'string' || typeof rec.pk === 'number'
+              ? String(rec.pk).split('_')[0]
+              : typeof rec.id === 'string'
+                ? rec.id.split('_')[0]
+                : undefined;
+          const effectiveId = rawId && /^\d{10,}$/.test(rawId) ? rawId : cur.itemId;
+          const isStoryObj =
+            cur.isStoryObj ||
+            rec.product_type === 'story' ||
+            Boolean(rec.expiring_at) ||
+            Boolean(rec.story_music_stickers);
+
+          // Strict match: when targetMediaId is known (e.g. /stories/user/4061559008991829678/),
+          // NEVER accept a media object without the EXACT matching Story ID!
+          // When no targetMediaId is in URL, require Story context (never grab cached profile CLIPS Reels).
+          const idMatches = targetMediaId
+            ? effectiveId === targetMediaId
+            : isStory
+              ? isStoryObj
+              : true;
+
+          if (idMatches && Array.isArray(rec.video_versions) && !videoUrl) {
+            const v = pickMaxFromArr(rec.video_versions);
+            if (v && !isClipsUrlOnStory(v)) {
+              videoUrl = v;
+              if (effectiveId && !mediaId) mediaId = effectiveId;
+            }
+          }
+          if (idMatches && isHttp(rec.video_url) && !videoUrl) {
+            if (!isClipsUrlOnStory(rec.video_url)) {
+              videoUrl = rec.video_url;
+              if (effectiveId && !mediaId) mediaId = effectiveId;
+            }
+          }
+          if (idMatches && rec.image_versions2 && typeof rec.image_versions2 === 'object' && !imageUrl) {
+            const iv2 = rec.image_versions2 as Record<string, unknown>;
+            const im = pickMaxFromArr(iv2.candidates);
+            if (im) {
+              imageUrl = im;
+              if (effectiveId && !mediaId) mediaId = effectiveId;
+            }
+          }
+          if (idMatches && Array.isArray(rec.display_resources) && !imageUrl) {
+            const im = pickMaxFromArr(rec.display_resources);
+            if (im) imageUrl = im;
+          }
+          if (!userId && rec.user && typeof rec.user === 'object') {
+            const u = rec.user as Record<string, unknown>;
+            const uid = u.pk ?? u.id;
+            if (uid && /^\d{5,}$/.test(String(uid))) userId = String(uid);
+          }
+          if (videoUrl && imageUrl && userId) return;
+
+          if (cur.depth < maxDepth) {
+            const keys = Object.keys(rec);
+            for (const k of keys) {
+              if (k === 'children' || k === 'stateNode' || k === '_owner' || k === 'return' || k === 'sibling' || k === 'alternate') {
+                continue;
+              }
+              const next = rec[k];
+              if (next && typeof next === 'object') {
+                queue.push({ obj: next, depth: cur.depth + 1, itemId: effectiveId, isStoryObj });
+              }
+            }
+          }
+        }
+      };
+
+      for (let hops = 0; fiber && hops < 45; hops += 1) {
+        inspectObj(fiber.memoizedProps, 4);
+        if (videoUrl && imageUrl && userId) break;
+        fiber = fiber.return as typeof fiber;
+      }
+
+      // If still no videoUrl, also scan inline <script type="application/json"> for matching mp4 URLs
+      if (!videoUrl && isStory && targetMediaId) {
+        const scripts = document.querySelectorAll('script[type="application/json"]');
+        for (const sc of scripts) {
+          const txt = sc.textContent || '';
+          if (!txt.includes(targetMediaId) || !txt.includes('video_versions')) continue;
+          try {
+            const parsed = JSON.parse(txt);
+            inspectObj(parsed, 12);
+            if (videoUrl) break;
+          } catch {
+            // ignore non-JSON
+          }
+        }
+      }
+
+      return { videoUrl, imageUrl, userId, mediaId };
     };
 
     // Listen to settings & one-shot tokens from ISOLATED world
@@ -139,8 +383,16 @@ export default defineContentScript({
         grantAllowToken(msg.threadId, msg.durationMs, msg.reason);
       } else if (msg.kind === 'allow_story_seen') {
         allowStorySeenUntil = Date.now() + msg.durationMs;
+        allowStorySeenReason = msg.reason || 'manual';
       } else if (msg.kind === 'request_health') {
         reportHealth();
+      } else if (msg.kind === 'resolve_active_media') {
+        const found = resolveActiveMediaFromFiber(msg.isStory, msg.targetMediaId);
+        emitMainToIso({
+          kind: 'resolved_active_media',
+          reqId: msg.reqId,
+          ...found,
+        });
       }
     });
 
@@ -148,18 +400,32 @@ export default defineContentScript({
     try {
       const nativeFetch = window.fetch.bind(window);
       const wrappedFetch: typeof window.fetch = async (input, init) => {
+        let url = '';
+        let blocked = false;
         try {
-          const url =
+          url =
             typeof input === 'string'
               ? input
               : input instanceof URL
                 ? input.href
-                : input.url;
+                : input instanceof Request
+                  ? input.url
+                  : String(input);
           const method = (init?.method || (input instanceof Request ? input.method : 'GET')).toUpperCase();
           let bodyText = bodyToText(init?.body);
-          if (!bodyText && input instanceof Request && method !== 'GET' && method !== 'HEAD') {
+          const shouldCloneRequestBody =
+            !bodyText &&
+            input instanceof Request &&
+            method !== 'GET' &&
+            method !== 'HEAD' &&
+            (settings.strictLockMode ||
+              /\/graphql|\/api\/v1\/(?:direct_v2|stories|media|clips|live)/i.test(url));
+          if (shouldCloneRequestBody) {
             try {
-              bodyText = await input.clone().text();
+              const cl = Number(input.headers.get('content-length') || '0');
+              if (!cl || cl <= 262_144) {
+                bodyText = await input.clone().text();
+              }
             } catch {
               bodyText = '';
             }
@@ -170,6 +436,7 @@ export default defineContentScript({
             const likeCheck = isOutgoingStoryLikeHttp(url, bodyText);
             if (likeCheck.isLike) {
               allowStorySeenUntil = Date.now() + 10000;
+              allowStorySeenReason = 'like';
               emitMainToIso({ kind: 'story_liked', mediaId: likeCheck.mediaId, at: Date.now() });
               reportEvent(
                 'story_seen',
@@ -196,30 +463,50 @@ export default defineContentScript({
               reportEvent(
                 hit.category,
                 'fetch',
-                allowedReason === 'reply' ? 'allowed_reply' : 'allowed_manual',
-                hit.category === 'story_seen'
-                  ? 'Allowed story view (manual eye click)'
-                  : `Allowed DM seen (${allowedReason})`,
+                allowedAction(allowedReason),
+                allowedDetail(hit.category, allowedReason),
                 hit.threadId,
               );
             } else {
               reportEvent(hit.category, 'fetch', 'blocked', hit.detail, hit.threadId);
-              return new Response(
-                JSON.stringify({ status: 'ok', __nista_blocked: true }),
-                {
-                  status: 200,
-                  headers: { 'Content-Type': 'application/json' },
-                },
-              );
+              try {
+                console.debug('[Nista Ghost blocked fetch]', hit.category, hit.detail, url);
+              } catch {
+                // ignore
+              }
+              blocked = true;
             }
           }
+        } catch {
+          // Inspection error must never break host fetch
+        }
 
-          const response = await nativeFetch(input, init);
+        if (blocked) {
+          return new Response(
+            JSON.stringify({ status: 'ok', __nista_blocked: true }),
+            {
+              status: 200,
+              statusText: 'OK',
+              headers: { 'Content-Type': 'application/json' },
+            },
+          );
+        }
 
-          // Passively harvest JSON metadata & DMs from Instagram read responses
-          if (/\/api\/v1\/|\/graphql/i.test(url)) {
+        // Execute nativeFetch OUTSIDE the inspection try/catch so AbortError and real network
+        // failures propagate cleanly instead of double-fetching or throwing "Request already used".
+        const response = await nativeFetch(input, init);
+
+        // Passively harvest JSON metadata & DMs from Instagram read responses
+        try {
+          if (
+            response.ok &&
+            response.body &&
+            !response.bodyUsed &&
+            /\/api\/v1\/|\/graphql/i.test(url)
+          ) {
             const ct = response.headers.get('content-type') || '';
-            if (ct.includes('json')) {
+            const cl = Number(response.headers.get('content-length') || '0');
+            if (ct.includes('json') && (!cl || cl <= 5_000_000)) {
               const cloned = response.clone();
               cloned
                 .text()
@@ -227,10 +514,10 @@ export default defineContentScript({
                 .catch(() => {});
             }
           }
-          return response;
         } catch {
-          return nativeFetch(input, init);
+          // Never break host response
         }
+        return response;
       };
 
       Object.defineProperty(window, 'fetch', {
@@ -248,6 +535,7 @@ export default defineContentScript({
       const nativeOpen = XMLHttpRequest.prototype.open;
       const nativeSend = XMLHttpRequest.prototype.send;
       const metaMap = new WeakMap<XMLHttpRequest, { url: string; method: string }>();
+      const harvestAttached = new WeakSet<XMLHttpRequest>();
 
       XMLHttpRequest.prototype.open = function (
         this: XMLHttpRequest,
@@ -272,6 +560,7 @@ export default defineContentScript({
               const likeCheck = isOutgoingStoryLikeHttp(meta.url, bodyText);
               if (likeCheck.isLike) {
                 allowStorySeenUntil = Date.now() + 10000;
+                allowStorySeenReason = 'like';
                 emitMainToIso({ kind: 'story_liked', mediaId: likeCheck.mediaId, at: Date.now() });
                 reportEvent(
                   'story_seen',
@@ -297,17 +586,40 @@ export default defineContentScript({
                 reportEvent(
                   hit.category,
                   'xhr',
-                  allowedReason === 'reply' ? 'allowed_reply' : 'allowed_manual',
-                  `Allowed DM seen (${allowedReason})`,
+                  allowedAction(allowedReason),
+                  allowedDetail(hit.category, allowedReason),
                   hit.threadId,
                 );
               } else {
                 reportEvent(hit.category, 'xhr', 'blocked', hit.detail, hit.threadId);
-                const fakeBody = JSON.stringify({ status: 'ok', __nista_blocked: true });
+                const fakeObj = { status: 'ok', __nista_blocked: true };
+                const fakeBody = JSON.stringify(fakeObj);
+                const rType = this.responseType || '';
+                const fakeResponse =
+                  rType === 'json'
+                    ? fakeObj
+                    : rType === 'blob'
+                      ? new Blob([fakeBody], { type: 'application/json' })
+                      : rType === 'arraybuffer'
+                        ? new TextEncoder().encode(fakeBody).buffer
+                        : fakeBody;
                 Object.defineProperty(this, 'readyState', { value: 4, configurable: true });
                 Object.defineProperty(this, 'status', { value: 200, configurable: true });
-                Object.defineProperty(this, 'responseText', { value: fakeBody, configurable: true });
-                Object.defineProperty(this, 'response', { value: fakeBody, configurable: true });
+                Object.defineProperty(this, 'statusText', { value: 'OK', configurable: true });
+                Object.defineProperty(this, 'responseURL', { value: meta.url, configurable: true });
+                Object.defineProperty(this, 'response', { value: fakeResponse, configurable: true });
+                if (rType === '' || rType === 'text') {
+                  Object.defineProperty(this, 'responseText', { value: fakeBody, configurable: true });
+                }
+                Object.defineProperty(this, 'getResponseHeader', {
+                  value: (name: string) =>
+                    name.toLowerCase() === 'content-type' ? 'application/json' : null,
+                  configurable: true,
+                });
+                Object.defineProperty(this, 'getAllResponseHeaders', {
+                  value: () => 'content-type: application/json\r\n',
+                  configurable: true,
+                });
                 setTimeout(() => {
                   this.dispatchEvent(new Event('readystatechange'));
                   this.dispatchEvent(new ProgressEvent('load'));
@@ -317,12 +629,17 @@ export default defineContentScript({
               }
             }
 
-            // Harvest JSON on load
-            if (/\/api\/v1\/|\/graphql/i.test(meta.url)) {
+            // Harvest JSON on load (attach once per XHR instance to avoid duplicates on pooled XHRs)
+            if (/\/api\/v1\/|\/graphql/i.test(meta.url) && !harvestAttached.has(this)) {
+              harvestAttached.add(this);
               this.addEventListener('load', () => {
                 try {
-                  if (typeof this.responseText === 'string' && this.responseText.startsWith('{')) {
-                    harvestJsonPayload(meta.url, this.responseText);
+                  const activeMeta = metaMap.get(this);
+                  if (!activeMeta || !/\/api\/v1\/|\/graphql/i.test(activeMeta.url)) return;
+                  if (this.responseType === '' || this.responseType === 'text') {
+                    if (typeof this.responseText === 'string' && this.responseText.startsWith('{')) {
+                      harvestJsonPayload(activeMeta.url, this.responseText);
+                    }
                   }
                 } catch {
                   // ignore
@@ -349,6 +666,17 @@ export default defineContentScript({
           const bodyText = bodyToText(data);
           const hit = classifyOutgoingHttp(urlStr, 'POST', bodyText, settings);
           if (hit) {
+            const allowedReason = shouldAllowReadReceipt(hit.category, hit.threadId);
+            if (allowedReason) {
+              reportEvent(
+                hit.category,
+                'sendBeacon',
+                allowedAction(allowedReason),
+                allowedDetail(hit.category, allowedReason, 'beacon'),
+                hit.threadId,
+              );
+              return nativeBeacon(url, data);
+            }
             reportEvent(hit.category, 'sendBeacon', 'blocked', hit.detail, hit.threadId);
             return true; // Pretend queued so IG doesn't retry
           }
@@ -380,8 +708,10 @@ export default defineContentScript({
               data instanceof ArrayBuffer
                 ? new Uint8Array(data)
                 : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
-            decoded = new TextDecoder('utf-8', { fatal: false }).decode(view);
-          } else if (data instanceof Blob) {
+            if (view.byteLength <= 262_144) {
+              decoded = new TextDecoder('utf-8', { fatal: false }).decode(view);
+            }
+          } else if (data instanceof Blob && data.size <= 262_144) {
             // Best-effort inspect async for diagnostics only (cannot synchronously block Blob without race)
             data
               .text()
@@ -414,8 +744,8 @@ export default defineContentScript({
                 reportEvent(
                   check.block.category,
                   'websocket',
-                  allowedReason === 'reply' ? 'allowed_reply' : 'allowed_manual',
-                  `Allowed WS DM seen (${allowedReason})`,
+                  allowedAction(allowedReason),
+                  allowedDetail(check.block.category, allowedReason, 'WS'),
                   check.threadId,
                 );
               } else {
@@ -445,18 +775,28 @@ export default defineContentScript({
         return nativeSend.call(this, data);
       };
 
-      const WrappedWS = new Proxy(NativeWS, {
-        construct(target, args: ConstructorParameters<typeof WebSocket>) {
-          const ws = new target(...args);
-          ws.addEventListener('message', (ev: MessageEvent) => {
+      // Patch prototype.send ONLY — keep window.WebSocket constructor completely native
+      // so Meta's Lightspeed/MQTT client identity checks (instanceof, static constants) never break.
+      const nativeAddEventListener = NativeWS.prototype.addEventListener;
+      const attachedWs = new WeakSet<WebSocket>();
+      NativeWS.prototype.addEventListener = function (
+        this: WebSocket,
+        type: string,
+        listener: EventListenerOrEventListenerObject,
+        options?: boolean | AddEventListenerOptions,
+      ) {
+        if (!attachedWs.has(this)) {
+          attachedWs.add(this);
+          nativeAddEventListener.call(this, 'message', (ev: Event) => {
             try {
-              if (typeof ev.data === 'string') {
-                harvestWebSocketIncoming(ev.data);
-              } else if (ev.data instanceof ArrayBuffer) {
-                const txt = new TextDecoder('utf-8', { fatal: false }).decode(new Uint8Array(ev.data));
+              const data = (ev as MessageEvent).data;
+              if (typeof data === 'string') {
+                harvestWebSocketIncoming(data);
+              } else if (data instanceof ArrayBuffer) {
+                const txt = new TextDecoder('utf-8', { fatal: false }).decode(new Uint8Array(data));
                 harvestWebSocketIncoming(txt);
-              } else if (ev.data instanceof Blob) {
-                ev.data
+              } else if (data instanceof Blob) {
+                data
                   .arrayBuffer()
                   .then((buf) => {
                     const txt = new TextDecoder('utf-8', { fatal: false }).decode(new Uint8Array(buf));
@@ -468,45 +808,20 @@ export default defineContentScript({
               // ignore
             }
           });
-          return ws;
-        },
-      });
+        }
+        return nativeAddEventListener.call(this, type, listener, options);
+      };
 
-      Object.defineProperty(window, 'WebSocket', {
-        value: WrappedWS,
-        writable: true,
-        configurable: true,
-      });
       health.websocket = true;
     } catch {
       health.websocket = false;
     }
 
     // ─── 5. Screenshot / Focus-Loss Heuristic Shield ────────────────────────────
+    // Note: Do NOT drop document visibilitychange listeners — Instagram's Comet/Lightspeed
+    // DM client relies on visibilitychange for syncing chats and page hydration!
+    // Desktop browsers already prevent websites from detecting OS screenshots.
     try {
-      const nativeDocAdd = Document.prototype.addEventListener;
-      Document.prototype.addEventListener = function (
-        this: Document,
-        type: string,
-        listener: EventListenerOrEventListenerObject | null,
-        options?: boolean | AddEventListenerOptions,
-      ) {
-        if (
-          settings.enabled &&
-          settings.disableScreenshotDetection &&
-          type === 'visibilitychange'
-        ) {
-          reportEvent('screenshot', 'dom', 'blocked', 'Suppressed visibilitychange listener');
-          return;
-        }
-        return nativeDocAdd.call(
-          this,
-          type,
-          listener as EventListenerOrEventListenerObject,
-          options,
-        );
-      };
-
       window.addEventListener(
         'keydown',
         (e: KeyboardEvent) => {

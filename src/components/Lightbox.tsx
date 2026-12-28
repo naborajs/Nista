@@ -9,7 +9,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import type { ActiveMediaContext } from '../features/media-actions';
+import { isNonBlobHttpUrl, type ActiveMediaContext } from '../features/media-actions';
 
 export interface LightboxPayload {
   title: string;
@@ -34,7 +34,14 @@ export const Lightbox: React.FC<Props> = ({ payload, onClose, onDownload, onOpen
     payload.videoUrl && !payload.isMusicPhoto ? 'video' : payload.imageUrl ? 'image' : 'video',
   );
 
-  const externalUrl = viewMode === 'video' ? payload.videoUrl || payload.imageUrl : payload.imageUrl || payload.videoUrl;
+  const rawExternal = viewMode === 'video' ? payload.videoUrl || payload.imageUrl : payload.imageUrl || payload.videoUrl;
+  const externalUrl = isNonBlobHttpUrl(rawExternal)
+    ? rawExternal
+    : isNonBlobHttpUrl(payload.imageUrl)
+      ? payload.imageUrl
+      : isNonBlobHttpUrl(payload.videoUrl)
+        ? payload.videoUrl
+        : undefined;
 
   return (
     <div className="nista-lightbox" onClick={onClose}>

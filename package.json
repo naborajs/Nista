@@ -1,8 +1,38 @@
 {
   "name": "nista",
-  "version": "0.1.0",
-  "private": true,
-  "description": "Nista — Privacy-first Ghost Mode, Anti-Delete DM Vault, Smart Media Downloader, Reel Loop Guard & Profile Switcher for Instagram Web (Chrome & Brave).",
+  "version": "1.0.0",
+  "private": false,
+  "license": "MIT",
+  "description": "Nista — Open-source Ghost Mode, Anti-Delete DM Vault, Scheduled DMs, Story Studio, Max-Quality Media & Carousel Downloader, Reel Loop Guard & Multi-Account Switcher for Instagram Web (Chrome, Brave, Edge).",
+  "keywords": [
+    "instagram",
+    "instagram-extension",
+    "chrome-extension",
+    "brave-extension",
+    "ghost-mode",
+    "anonymous-story-viewer",
+    "anonymous-dm",
+    "anti-delete",
+    "instagram-downloader",
+    "story-downloader",
+    "carousel-downloader",
+    "reels-downloader",
+    "schedule-dm",
+    "story-publisher",
+    "manifest-v3",
+    "wxt",
+    "react",
+    "typescript",
+    "privacy"
+  ],
+  "homepage": "https://github.com/naborajs/Nista#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/naborajs/Nista.git"
+  },
+  "bugs": {
+    "url": "https://github.com/naborajs/Nista/issues"
+  },
   "type": "module",
   "scripts": {
     "dev": "wxt",

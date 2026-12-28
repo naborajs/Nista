@@ -6,6 +6,8 @@ import type {
   MediaMeta,
   PinnedItem,
   QuickReplyTemplate,
+  ScheduledDmRecord,
+  ScheduledStoryRecord,
   StoryHistoryEntry,
   StoryViewerRecord,
   VaultMessage,
@@ -81,13 +83,23 @@ interface NistaDbSchema extends DBSchema {
     value: AutoSavedStoryRecord;
     indexes: { 'by-username': string; 'by-savedAt': number };
   };
+  scheduled_stories: {
+    key: string;
+    value: ScheduledStoryRecord;
+    indexes: { 'by-scheduledAt': number };
+  };
+  scheduled_dms: {
+    key: string;
+    value: ScheduledDmRecord;
+    indexes: { 'by-scheduledAt': number; 'by-thread': string };
+  };
 }
 
 let dbPromise: Promise<IDBPDatabase<NistaDbSchema>> | null = null;
 
 export function getDb(): Promise<IDBPDatabase<NistaDbSchema>> {
   if (!dbPromise) {
-    dbPromise = openDB<NistaDbSchema>('nista_vault', 4, {
+    dbPromise = openDB<NistaDbSchema>('nista_vault', 6, {
       upgrade(db, oldVersion) {
         if (oldVersion < 1) {
           const msgStore = db.createObjectStore('messages', { keyPath: 'messageId' });
@@ -130,6 +142,19 @@ export function getDb(): Promise<IDBPDatabase<NistaDbSchema>> {
             const autoStore = db.createObjectStore('auto_saved_stories', { keyPath: 'storyId' });
             autoStore.createIndex('by-username', 'username');
             autoStore.createIndex('by-savedAt', 'savedAt');
+          }
+        }
+        if (oldVersion < 5) {
+          if (!db.objectStoreNames.contains('scheduled_stories')) {
+            const schedStore = db.createObjectStore('scheduled_stories', { keyPath: 'id' });
+            schedStore.createIndex('by-scheduledAt', 'scheduledAt');
+          }
+        }
+        if (oldVersion < 6) {
+          if (!db.objectStoreNames.contains('scheduled_dms')) {
+            const dmSchedStore = db.createObjectStore('scheduled_dms', { keyPath: 'id' });
+            dmSchedStore.createIndex('by-scheduledAt', 'scheduledAt');
+            dmSchedStore.createIndex('by-thread', 'threadId');
           }
         }
       },
@@ -233,6 +258,18 @@ export async function clearVaultMessages(): Promise<void> {
   await db.clear('media_blobs');
 }
 
+export async function hasMediaBlob(key: string): Promise<boolean> {
+  const db = await getDb();
+  const existing = await db.getKey('media_blobs', key);
+  return existing !== undefined;
+}
+
+export async function getMediaBlob(key: string): Promise<Blob | undefined> {
+  const db = await getDb();
+  const rec = await db.get('media_blobs', key);
+  return rec?.blob;
+}
+
 export async function saveMediaBlobWithCap(
   key: string,
   blob: Blob,
@@ -303,16 +340,19 @@ export async function upsertStoryViewers(
     const existing = await tx.store.get(key);
     if (existing) {
       const wasLiked = existing.liked;
-      const isLikedNow = Boolean(v.liked);
+      const isExplicit = v.likedExplicit !== false;
+      const isLikedNow = isExplicit ? Boolean(v.liked) : wasLiked;
       let likedAt = existing.likedAt;
       let unlikedAt = existing.unlikedAt;
 
-      if (!wasLiked && isLikedNow) {
-        likedAt = now;
-        unlikedAt = undefined;
-      } else if (wasLiked && !isLikedNow) {
-        unlikedAt = now;
-        unlikedCount += 1;
+      if (isExplicit) {
+        if (!wasLiked && isLikedNow) {
+          likedAt = now;
+          unlikedAt = undefined;
+        } else if (wasLiked && !isLikedNow) {
+          unlikedAt = now;
+          unlikedCount += 1;
+        }
       }
 
       await tx.store.put({
@@ -320,6 +360,7 @@ export async function upsertStoryViewers(
         username: v.username || existing.username,
         fullName: v.fullName || existing.fullName,
         avatarUrl: v.avatarUrl || existing.avatarUrl,
+        ownerUserId: v.ownerUserId || existing.ownerUserId,
         liked: isLikedNow,
         likedAt,
         unlikedAt,
@@ -395,6 +436,24 @@ export async function getProfilePicByUsername(username: string): Promise<string 
   return hit?.hdProfilePicUrl;
 }
 
+export async function getLatestMediaMetaForUser(
+  username: string,
+  opts?: { storyOnly?: boolean },
+): Promise<MediaMeta | undefined> {
+  const db = await getDb();
+  const rows = await db.getAllFromIndex('media_meta', 'by-username', username.toLowerCase());
+  // Never fall back to profile Reels/Posts when storyOnly is requested!
+  const pool = opts?.storyOnly ? rows.filter((r) => Boolean(r.isStory)) : rows;
+  return pool
+    .filter((r) => Boolean(r.videoUrl || r.imageUrl || r.userId))
+    .sort((a, b) => {
+      const aHasVid = a.videoUrl ? 1 : 0;
+      const bHasVid = b.videoUrl ? 1 : 0;
+      if (aHasVid !== bHasVid && opts?.storyOnly) return bHasVid - aHasVid;
+      return b.updatedAt - a.updatedAt;
+    })[0];
+}
+
 export async function logDownload(entry: DownloadLogEntry): Promise<void> {
   const db = await getDb();
   await db.put('download_log', entry);
@@ -464,6 +523,61 @@ export async function markStoryAutoSaved(record: AutoSavedStoryRecord): Promise<
 export async function getAutoSavedStoriesCount(): Promise<number> {
   const db = await getDb();
   return db.count('auto_saved_stories');
+}
+
+export async function getAutoSavedStories(limit = 300): Promise<AutoSavedStoryRecord[]> {
+  const db = await getDb();
+  const rows = await db.getAllFromIndex('auto_saved_stories', 'by-savedAt');
+  return rows.reverse().slice(0, limit);
+}
+
+export async function clearAutoSavedStories(): Promise<void> {
+  const db = await getDb();
+  await db.clear('auto_saved_stories');
+}
+
+export async function saveScheduledStory(record: ScheduledStoryRecord): Promise<void> {
+  const db = await getDb();
+  await db.put('scheduled_stories', record);
+}
+
+export async function getScheduledStory(id: string): Promise<ScheduledStoryRecord | undefined> {
+  const db = await getDb();
+  return db.get('scheduled_stories', id);
+}
+
+export async function listScheduledStories(): Promise<ScheduledStoryRecord[]> {
+  const db = await getDb();
+  const rows = await db.getAllFromIndex('scheduled_stories', 'by-scheduledAt');
+  return rows.sort((a, b) => a.scheduledAt - b.scheduledAt);
+}
+
+export async function deleteScheduledStory(id: string): Promise<void> {
+  const db = await getDb();
+  await db.delete('scheduled_stories', id);
+}
+
+export async function saveScheduledDm(record: ScheduledDmRecord): Promise<void> {
+  const db = await getDb();
+  await db.put('scheduled_dms', record);
+}
+
+export async function getScheduledDm(id: string): Promise<ScheduledDmRecord | undefined> {
+  const db = await getDb();
+  return db.get('scheduled_dms', id);
+}
+
+export async function listScheduledDms(threadId?: string): Promise<ScheduledDmRecord[]> {
+  const db = await getDb();
+  const rows = threadId
+    ? await db.getAllFromIndex('scheduled_dms', 'by-thread', threadId)
+    : await db.getAllFromIndex('scheduled_dms', 'by-scheduledAt');
+  return rows.sort((a, b) => a.scheduledAt - b.scheduledAt);
+}
+
+export async function deleteScheduledDm(id: string): Promise<void> {
+  const db = await getDb();
+  await db.delete('scheduled_dms', id);
 }
 
 export async function getQuickReplies(): Promise<QuickReplyTemplate[]> {

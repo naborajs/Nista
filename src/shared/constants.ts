@@ -79,6 +79,7 @@ export const DEFAULT_SETTINGS: NistaSettings = {
     exactDatesEnabled: true,
     exactDateInline: true,
     exactDate24h: false,
+    timeZone: 'auto',
     copyToolsEnabled: true,
     profileZoomEnabled: true,
     rememberReelsVolume: true,

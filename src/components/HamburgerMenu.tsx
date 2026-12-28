@@ -91,7 +91,7 @@ export const HamburgerMenu: React.FC<Props> = ({
   }, [anchorRef, onClose]);
 
   const rect = anchorRef.current?.getBoundingClientRect();
-  const top = rect ? Math.min(window.innerHeight - 460, Math.max(48, rect.bottom + 8)) : 52;
+  const top = rect ? Math.max(10, Math.min(window.innerHeight - 460, rect.bottom + 8)) : 52;
   const left = rect ? Math.min(window.innerWidth - 278, Math.max(10, rect.right - 252)) : 10;
 
   return (

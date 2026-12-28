@@ -110,7 +110,10 @@ export const SettingsPanel: React.FC<Props> = ({
                   key={f.id}
                   type="button"
                   className={`nista-nav-item ${folder === f.id ? 'active' : ''}`}
-                  onClick={() => setFolder(f.id)}
+                  onClick={() => {
+                    setFolder(f.id);
+                    setStatusLine(null);
+                  }}
                   style={{ marginBottom: 3, fontSize: 11.5, letterSpacing: '0.04em' }}
                 >
                   {f.icon}
@@ -218,7 +221,7 @@ export const SettingsPanel: React.FC<Props> = ({
                   <div style={{ display: 'inline-flex', alignItems: 'center' }}>
                     <span style={{ fontWeight: 600, fontSize: 12.5 }}>Reel Limit</span>
                     <span className="nista-help-wrap" tabIndex={0}>
-                      <button type="button" className="nista-help-btn">?</button>
+                      <button type="button" className="nista-help-btn" aria-label="About Reel Limit">?</button>
                       <span className="nista-help-tip">Number of distinct Reels scrolled before Loop Guard interrupts you.</span>
                     </span>
                   </div>
@@ -234,6 +237,36 @@ export const SettingsPanel: React.FC<Props> = ({
                     }
                   />
                 </div>
+                <div className="nista-row" style={{ padding: '9px 0' }}>
+                  <div style={{ display: 'inline-flex', alignItems: 'center' }}>
+                    <span style={{ fontWeight: 600, fontSize: 12.5 }}>Snooze (minutes)</span>
+                    <span className="nista-help-wrap" tabIndex={0}>
+                      <button type="button" className="nista-help-btn" aria-label="About Snooze (minutes)">?</button>
+                      <span className="nista-help-tip">How long Loop Guard stays quiet after you click Snooze on the reminder.</span>
+                    </span>
+                  </div>
+                  <input
+                    type="number"
+                    min={1}
+                    max={60}
+                    className="nista-input"
+                    style={{ width: 68, textAlign: 'center' }}
+                    value={settings.loopGuard.snoozeMinutes}
+                    onChange={(e) =>
+                      onUpdate({
+                        loopGuard: {
+                          snoozeMinutes: Math.min(60, Math.max(1, Number(e.target.value) || 5)),
+                        },
+                      })
+                    }
+                  />
+                </div>
+                <ToggleRow
+                  title="Browser Notification"
+                  info="Sends a subtle system notification when Loop Guard trips (useful if Instagram is in another window)."
+                  value={settings.loopGuard.showBrowserNotification}
+                  onChange={(v) => onUpdate({ loopGuard: { showBrowserNotification: v } })}
+                />
                 <ToggleRow
                   title="Hide Reels Tab"
                   info="Removes the Reels navigation shortcut from Instagram links."
@@ -314,6 +347,13 @@ export const SettingsPanel: React.FC<Props> = ({
                     placeholder="Add folder category..."
                     value={newCategory}
                     onChange={(e) => setNewCategory(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key !== 'Enter') return;
+                      const clean = newCategory.trim();
+                      if (!clean || settings.downloads.categories.includes(clean)) return;
+                      onUpdate({ downloads: { categories: [...settings.downloads.categories, clean] } });
+                      setNewCategory('');
+                    }}
                   />
                   <button
                     type="button"
@@ -338,6 +378,13 @@ export const SettingsPanel: React.FC<Props> = ({
                     placeholder="@username"
                     value={newAutoUser}
                     onChange={(e) => setNewAutoUser(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key !== 'Enter') return;
+                      const clean = newAutoUser.replace(/^@/, '').trim().toLowerCase();
+                      if (!clean || settings.downloads.autoSaveStoryUsers.includes(clean)) return;
+                      onUpdate({ downloads: { autoSaveStoryUsers: [...settings.downloads.autoSaveStoryUsers, clean] } });
+                      setNewAutoUser('');
+                    }}
                   />
                   <button
                     type="button"
@@ -479,6 +526,12 @@ export const SettingsPanel: React.FC<Props> = ({
                   onChange={(v) => onUpdate({ ux: { showInstagramSidebar: v } })}
                 />
                 <ToggleRow
+                  title="Hover-Rail Collapse"
+                  info="ON keeps Nista as a sleek 64px icon rail that expands to 228px on hover. OFF pins the sidebar open with drag-resize."
+                  value={settings.ux.sidebarCollapsed}
+                  onChange={(v) => onUpdate({ ux: { sidebarCollapsed: v } })}
+                />
+                <ToggleRow
                   title="Hover Video Controls"
                   info="Reveals top draggable seek bar, Repost, Pin, Open Raw Tab, and Download only on hover."
                   value={settings.ux.videoControlsEnabled}
@@ -508,11 +561,44 @@ export const SettingsPanel: React.FC<Props> = ({
                   value={settings.ux.exactDate24h}
                   onChange={(v) => onUpdate({ ux: { exactDate24h: v } })}
                 />
+                <div className="nista-row" style={{ padding: '9px 0' }}>
+                  <div style={{ display: 'inline-flex', alignItems: 'center' }}>
+                    <span style={{ fontWeight: 600, fontSize: 12.5 }}>Time Zone</span>
+                    <span className="nista-help-wrap" tabIndex={0}>
+                      <button type="button" className="nista-help-btn" aria-label="About Time Zone">?</button>
+                      <span className="nista-help-tip">Used for post dates and Story Viewer timestamps. Auto matches your device clock (e.g. IST on India systems).</span>
+                    </span>
+                  </div>
+                  <select
+                    className="nista-input"
+                    style={{ width: 175, fontSize: 11.5 }}
+                    value={settings.ux.timeZone || 'auto'}
+                    onChange={(e) => onUpdate({ ux: { timeZone: e.target.value } })}
+                  >
+                    <option value="auto">Auto (Device Local)</option>
+                    <option value="Asia/Kolkata">India · IST (UTC+5:30)</option>
+                    <option value="UTC">UTC</option>
+                    <option value="America/New_York">US Eastern (ET)</option>
+                    <option value="America/Los_Angeles">US Pacific (PT)</option>
+                    <option value="Europe/London">UK (GMT/BST)</option>
+                    <option value="Europe/Berlin">Europe (CET/CEST)</option>
+                    <option value="Asia/Dubai">Dubai (GST)</option>
+                    <option value="Asia/Singapore">Singapore (SGT)</option>
+                    <option value="Asia/Tokyo">Tokyo (JST)</option>
+                    <option value="Australia/Sydney">Sydney (AEST)</option>
+                  </select>
+                </div>
                 <ToggleRow
                   title="Unlock Text Selection"
                   info="Lets you select and copy captions, comments, and bios natively."
                   value={settings.ux.copyToolsEnabled}
                   onChange={(v) => onUpdate({ ux: { copyToolsEnabled: v } })}
+                />
+                <ToggleRow
+                  title="Profile Picture Zoom"
+                  info="Enables HD profile picture lightbox zoom when inspecting avatars from Nista actions."
+                  value={settings.ux.profileZoomEnabled}
+                  onChange={(v) => onUpdate({ ux: { profileZoomEnabled: v } })}
                 />
                 <ToggleRow
                   title="Remember Reels Volume"

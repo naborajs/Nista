@@ -1,0 +1,25 @@
+# Privacy Policy
+
+**Nista** is built to keep your Instagram activity private and entirely on your own device.
+
+## What Data Nista Collects
+
+**None.** Nista does **not** operate any backend server, send analytics, collect telemetry, track browsing history, or transmit data to the developer or any third party.
+
+## What Data Is Stored Locally on Your Device
+
+Everything below stays exclusively in your browser's local extension storage (`chrome.storage.local` and IndexedDB):
+
+- **Preferences & theme settings**
+- **Saved multi-account sessions** (encrypted locally with AES-GCM via Web Crypto)
+- **Anti-Delete DM Vault** (messages captured while Nista runs, optional local media blob cache)
+- **Story Viewers timeline & Ghost Story history**
+- **Confirmed Download log & auto-saved story ledger**
+- **Scheduled Stories & Scheduled DMs** (local `chrome.alarms` queue)
+- **Pinned posts, quick-reply snippets, and private contact notes**
+
+You can inspect, export (JSON), or permanently delete any of this data anytime from **Vault** or **Settings**, or by removing the extension.
+
+## Network Requests
+
+Nista only communicates directly between your browser and Instagram's own hosts (`www.instagram.com`, `i.instagram.com`, `*.cdninstagram.com`, `*.fbcdn.net`) — using your existing authenticated session — to perform actions you initiate (downloading media, publishing/scheduling stories, sending scheduled DMs, or checking auto-save stories).

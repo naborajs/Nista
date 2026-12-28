@@ -2,7 +2,24 @@ export function makeId(prefix = 'n'): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
-export function formatExactDate(epochMs: number, use24h = false): string {
+// Read the currently logged-in Instagram account ID (ds_user_id cookie is readable in content scripts).
+export function getActiveIgUserIdFromCookie(): string | undefined {
+  if (typeof document === 'undefined') return undefined;
+  const m = document.cookie.match(/(?:^|;\s*)ds_user_id=([^;]+)/);
+  return m?.[1] ? decodeURIComponent(m[1]).trim() : undefined;
+}
+
+function resolveTimeZone(timeZone?: string): string | undefined {
+  if (!timeZone || timeZone === 'auto') return undefined;
+  try {
+    new Intl.DateTimeFormat(undefined, { timeZone });
+    return timeZone;
+  } catch {
+    return undefined;
+  }
+}
+
+export function formatExactDate(epochMs: number, use24h = false, timeZone?: string): string {
   if (!Number.isFinite(epochMs) || epochMs <= 0) return '';
   const date = new Date(epochMs);
   if (Number.isNaN(date.getTime())) return '';
@@ -13,22 +30,26 @@ export function formatExactDate(epochMs: number, use24h = false): string {
     hour: '2-digit',
     minute: '2-digit',
     hour12: !use24h,
+    timeZone: resolveTimeZone(timeZone),
   }).format(date);
 }
 
 // Ultra-compact numeric date + localized time without month word or year (e.g. "8/27 · 1:24 PM")
-export function formatCompactDate(epochMs: number, use24h = false): string {
+export function formatCompactDate(epochMs: number, use24h = false, timeZone?: string): string {
   if (!Number.isFinite(epochMs) || epochMs <= 0) return '';
   const date = new Date(epochMs);
   if (Number.isNaN(date.getTime())) return '';
+  const tz = resolveTimeZone(timeZone);
   const dayMonth = new Intl.DateTimeFormat(undefined, {
     month: 'numeric',
     day: 'numeric',
+    timeZone: tz,
   }).format(date);
   const time = new Intl.DateTimeFormat(undefined, {
     hour: 'numeric',
     minute: '2-digit',
     hour12: !use24h,
+    timeZone: tz,
   }).format(date);
   return `${dayMonth} · ${time}`;
 }
@@ -38,6 +59,46 @@ export function formatShortDate(epochMs: number): string {
   const date = new Date(epochMs);
   if (Number.isNaN(date.getTime())) return '';
   return date.toISOString().slice(0, 10);
+}
+
+// Pick the highest-resolution URL from an <img> srcset attribute (handles w & x descriptors and IG CDN URLs).
+export function pickBestSrcset(
+  srcset?: string | null,
+  fallback?: string | null,
+): string | undefined {
+  const cleanFallback = fallback && fallback.trim() ? fallback.trim() : undefined;
+  if (!srcset || !srcset.trim()) return cleanFallback;
+
+  const entries = srcset
+    .trim()
+    .split(/,\s+(?=https?:\/\/|data:)/i)
+    .map((part) => part.trim())
+    .filter(Boolean);
+
+  let bestUrl: string | undefined;
+  let bestWidth = -1;
+  let bestDensity = -1;
+
+  for (const entry of entries) {
+    const m = entry.match(/^(\S+)(?:\s+(\d+(?:\.\d+)?)(w|x))?$/i);
+    if (!m?.[1]) continue;
+    const url = m[1];
+    const num = m[2] ? Number.parseFloat(m[2]) : 1;
+    const unit = (m[3] || 'x').toLowerCase();
+    if (!Number.isFinite(num)) continue;
+
+    if (unit === 'w') {
+      if (num > bestWidth) {
+        bestWidth = num;
+        bestUrl = url;
+      }
+    } else if (bestWidth < 0 && num > bestDensity) {
+      bestDensity = num;
+      bestUrl = url;
+    }
+  }
+
+  return bestUrl || cleanFallback;
 }
 
 export function sanitizeFilename(name: string): string {

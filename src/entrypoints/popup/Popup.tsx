@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ExternalLink, EyeOff, Focus, Ghost, Moon, ShieldCheck, Sun } from 'lucide-react';
+import { ExternalLink, EyeOff, Focus, Ghost, Moon, Settings, ShieldCheck, Sun } from 'lucide-react';
 import { countActiveFeatures, DEFAULT_SETTINGS } from '../../shared/constants';
 import type { NistaSettings, NistaTheme } from '../../shared/types';
 import type { SettingsPatch } from '../../storage/settings';
@@ -97,6 +97,88 @@ function getPalette(theme: NistaTheme): Palette {
   }
 }
 
+type PresetKey = 'basic' | 'recommended' | 'advanced';
+
+function detectActivePreset(s: NistaSettings): PresetKey | null {
+  if (
+    s.ghost.enabled &&
+    s.ghost.hideStorySeen &&
+    s.ghost.autoViewOnStoryLike &&
+    s.ghost.hideDmSeen &&
+    s.ghost.autoMarkReadOnReply &&
+    s.ghost.hideTypingStatus &&
+    !s.ghost.pauseReelsWatchHistory &&
+    !s.ghost.anonymousLive &&
+    !s.ghost.strictLockMode &&
+    !s.focus.hideReels &&
+    !s.focus.hideExplore &&
+    !s.focus.hideSuggested &&
+    !s.focus.hideHomeFeed &&
+    !s.focus.panicBlur &&
+    !s.loopGuard.enabled
+  ) {
+    return 'basic';
+  }
+  if (
+    s.ghost.enabled &&
+    s.ghost.hideStorySeen &&
+    s.ghost.autoViewOnStoryLike &&
+    s.ghost.hideDmSeen &&
+    s.ghost.autoMarkReadOnReply &&
+    s.ghost.hideTypingStatus &&
+    s.ghost.pauseReelsWatchHistory &&
+    s.ghost.anonymousLive &&
+    s.ghost.disableScreenshotDetection &&
+    s.ghost.strictLockMode &&
+    s.focus.hideReels &&
+    s.focus.hideExplore &&
+    s.focus.hideSuggested &&
+    s.loopGuard.enabled &&
+    s.loopGuard.reelThreshold === 3 &&
+    s.downloads.bundleCarouselAsZip &&
+    s.downloads.preferPhotoForMusicStories &&
+    s.downloads.autoSaveStories &&
+    s.vault.enabled &&
+    s.vault.trackOwnStoryViewers &&
+    s.vault.showInlineViewerTimes &&
+    s.vault.trackLikeChanges &&
+    s.vault.cacheMediaLocally
+  ) {
+    return 'advanced';
+  }
+  if (
+    s.ghost.enabled &&
+    s.ghost.hideStorySeen &&
+    s.ghost.autoViewOnStoryLike &&
+    s.ghost.hideDmSeen &&
+    s.ghost.autoMarkReadOnReply &&
+    s.ghost.hideTypingStatus &&
+    s.ghost.pauseReelsWatchHistory &&
+    s.ghost.anonymousLive &&
+    s.ghost.disableScreenshotDetection &&
+    !s.ghost.strictLockMode &&
+    !s.focus.hideReels &&
+    !s.focus.hideExplore &&
+    !s.focus.hideSuggested &&
+    !s.focus.hideHomeFeed &&
+    !s.focus.panicBlur &&
+    s.loopGuard.enabled &&
+    s.loopGuard.reelThreshold === 5 &&
+    s.downloads.bundleCarouselAsZip &&
+    s.downloads.preferPhotoForMusicStories &&
+    s.ux.videoControlsEnabled &&
+    s.ux.loopStories &&
+    s.ux.exactDatesEnabled &&
+    s.vault.enabled &&
+    s.vault.trackOwnStoryViewers &&
+    s.vault.showInlineViewerTimes &&
+    s.vault.trackLikeChanges
+  ) {
+    return 'recommended';
+  }
+  return null;
+}
+
 export const Popup: React.FC = () => {
   const [settings, setSettings] = useState<NistaSettings>(DEFAULT_SETTINGS);
   const [onInstagram, setOnInstagram] = useState(true);
@@ -122,7 +204,7 @@ export const Popup: React.FC = () => {
     });
   };
 
-  const applyPreset = (preset: 'basic' | 'recommended' | 'advanced') => {
+  const applyPreset = (preset: PresetKey) => {
     if (preset === 'basic') {
       update({
         ghost: {
@@ -136,7 +218,13 @@ export const Popup: React.FC = () => {
           anonymousLive: false,
           strictLockMode: false,
         },
-        focus: { hideReels: false, hideExplore: false, hideHomeFeed: false, panicBlur: false },
+        focus: {
+          hideReels: false,
+          hideExplore: false,
+          hideSuggested: false,
+          hideHomeFeed: false,
+          panicBlur: false,
+        },
         loopGuard: { enabled: false },
       });
     } else if (preset === 'recommended') {
@@ -152,6 +240,13 @@ export const Popup: React.FC = () => {
           anonymousLive: true,
           disableScreenshotDetection: true,
           strictLockMode: false,
+        },
+        focus: {
+          hideReels: false,
+          hideExplore: false,
+          hideSuggested: false,
+          hideHomeFeed: false,
+          panicBlur: false,
         },
         loopGuard: { enabled: true, reelThreshold: 5 },
         downloads: { bundleCarouselAsZip: true, preferPhotoForMusicStories: true },
@@ -184,6 +279,27 @@ export const Popup: React.FC = () => {
   const p = getPalette(theme);
   const counts = countActiveFeatures(settings);
   const focusOn = settings.focus.hideReels || settings.focus.hideExplore || settings.focus.hideHomeFeed;
+  const activePreset = detectActivePreset(settings);
+  const toggleFocusMode = () => {
+    if (focusOn) {
+      update({
+        focus: {
+          hideReels: false,
+          hideExplore: false,
+          hideSuggested: false,
+          hideHomeFeed: false,
+        },
+      });
+    } else {
+      update({
+        focus: {
+          hideReels: true,
+          hideExplore: true,
+          hideSuggested: true,
+        },
+      });
+    }
+  };
 
   const cycleTheme = () => {
     const next = THEME_ORDER[(THEME_ORDER.indexOf(theme) + 1) % THEME_ORDER.length] ?? 'royal-dark';
@@ -200,6 +316,8 @@ export const Popup: React.FC = () => {
       <button
         type="button"
         onClick={onToggle}
+        aria-label={label}
+        aria-pressed={checked}
         style={{
           width: 36,
           height: 20,
@@ -292,31 +410,37 @@ export const Popup: React.FC = () => {
           gap: 5,
           marginBottom: 10,
           padding: 4,
-          borderRadius: 10,
+          borderRadius: p.pillRadius === 9999 ? 9999 : 10,
           border: `1px solid ${p.border}`,
           background: onInstagram ? p.card : '#161618',
         }}
       >
-        {(['basic', 'recommended', 'advanced'] as const).map((preset) => (
-          <button
-            key={preset}
-            type="button"
-            onClick={() => applyPreset(preset)}
-            style={{
-              padding: '5px 4px',
-              borderRadius: 7,
-              border: 'none',
-              background: preset === 'recommended' ? p.accentBg : 'transparent',
-              color: preset === 'recommended' ? p.accentFg : p.fg,
-              fontSize: 10,
-              fontWeight: 700,
-              textTransform: 'capitalize',
-              cursor: 'pointer',
-            }}
-          >
-            {preset}
-          </button>
-        ))}
+        {(['basic', 'recommended', 'advanced'] as const).map((preset) => {
+          const isActive = activePreset === preset;
+          return (
+            <button
+              key={preset}
+              type="button"
+              aria-pressed={isActive}
+              onClick={() => applyPreset(preset)}
+              style={{
+                padding: '5px 4px',
+                borderRadius: p.pillRadius === 9999 ? 9999 : 7,
+                border: 'none',
+                background: isActive ? p.accentBg : 'transparent',
+                color: isActive ? p.accentFg : p.fg,
+                opacity: isActive ? 1 : 0.82,
+                fontSize: 10,
+                fontWeight: 700,
+                textTransform: 'capitalize',
+                cursor: 'pointer',
+                transition: 'background 0.14s ease, color 0.14s ease, opacity 0.14s ease',
+              }}
+            >
+              {preset}
+            </button>
+          );
+        })}
       </div>
 
       {/* Basic Controls */}
@@ -326,21 +450,14 @@ export const Popup: React.FC = () => {
       <Row
         label="Focus Mode"
         checked={focusOn}
-        onToggle={() =>
-          update({
-            focus: {
-              hideReels: !focusOn,
-              hideExplore: !focusOn,
-              hideSuggested: !focusOn,
-            },
-          })
-        }
+        onToggle={toggleFocusMode}
       />
 
       {/* Quick Action Bar */}
       <div style={{ display: 'flex', gap: 6, marginTop: 12 }}>
         <button
           type="button"
+          aria-pressed={settings.focus.panicBlur}
           onClick={() => update({ focus: { panicBlur: !settings.focus.panicBlur } })}
           style={{
             flex: 1,
@@ -350,7 +467,7 @@ export const Popup: React.FC = () => {
             gap: 4,
             padding: '7px 6px',
             borderRadius: p.pillRadius,
-            border: `1px solid ${p.border}`,
+            border: `1px solid ${settings.focus.panicBlur ? p.accentBg : p.border}`,
             background: settings.focus.panicBlur ? p.accentBg : 'transparent',
             color: settings.focus.panicBlur ? p.accentFg : p.fg,
             fontSize: 11,
@@ -362,11 +479,8 @@ export const Popup: React.FC = () => {
         </button>
         <button
           type="button"
-          onClick={() =>
-            update({
-              focus: { hideReels: !focusOn, hideExplore: !focusOn, hideSuggested: !focusOn },
-            })
-          }
+          aria-pressed={focusOn}
+          onClick={toggleFocusMode}
           style={{
             flex: 1,
             display: 'flex',
@@ -375,7 +489,7 @@ export const Popup: React.FC = () => {
             gap: 4,
             padding: '7px 6px',
             borderRadius: p.pillRadius,
-            border: `1px solid ${p.border}`,
+            border: `1px solid ${focusOn ? p.accentBg : p.border}`,
             background: focusOn ? p.accentBg : 'transparent',
             color: focusOn ? p.accentFg : p.fg,
             fontSize: 11,
@@ -408,28 +522,65 @@ export const Popup: React.FC = () => {
         </button>
       </div>
 
-      <button
-        type="button"
-        onClick={() => chrome.tabs.create({ url: 'https://www.instagram.com/' })}
-        style={{
-          marginTop: 8,
-          width: '100%',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          gap: 5,
-          padding: '8px 10px',
-          borderRadius: p.pillRadius,
-          border: `1px solid ${p.accentBg}`,
-          background: p.accentBg,
-          color: p.accentFg,
-          fontSize: 11.5,
-          fontWeight: 700,
-          cursor: 'pointer',
-        }}
-      >
-        <ExternalLink size={13} /> Open Instagram
-      </button>
+      <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
+        <button
+          type="button"
+          onClick={() => {
+            chrome.tabs?.query({ active: true, currentWindow: true }, async (tabs) => {
+              const tab = tabs?.[0];
+              if (tab?.id && onInstagram) {
+                try {
+                  await chrome.tabs.sendMessage(tab.id, { type: 'NISTA_OPEN_SETTINGS_MODAL' });
+                } catch {
+                  // Content script may need tab reload
+                } finally {
+                  window.close();
+                }
+              } else {
+                chrome.tabs.create({ url: 'https://www.instagram.com/' });
+              }
+            });
+          }}
+          style={{
+            flex: 1,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 5,
+            padding: '8px 10px',
+            borderRadius: p.pillRadius,
+            border: `1px solid ${p.border}`,
+            background: 'transparent',
+            color: p.fg,
+            fontSize: 11.5,
+            fontWeight: 600,
+            cursor: 'pointer',
+          }}
+        >
+          <Settings size={13} /> Settings
+        </button>
+        <button
+          type="button"
+          onClick={() => chrome.tabs.create({ url: 'https://www.instagram.com/' })}
+          style={{
+            flex: 1.3,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 5,
+            padding: '8px 10px',
+            borderRadius: p.pillRadius,
+            border: `1px solid ${p.accentBg}`,
+            background: p.accentBg,
+            color: p.accentFg,
+            fontSize: 11.5,
+            fontWeight: 700,
+            cursor: 'pointer',
+          }}
+        >
+          <ExternalLink size={13} /> Open IG
+        </button>
+      </div>
 
       <div style={{ marginTop: 9, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 5, fontSize: 10, color: p.muted }}>
         <ShieldCheck size={11} /> Local-first · Chrome & Brave

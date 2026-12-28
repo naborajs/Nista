@@ -7,14 +7,15 @@ export default defineConfig({
     name: 'Nista — Instagram Privacy & Power Suite',
     short_name: 'Nista',
     description:
-      'Local-first Ghost Mode (Stories, DMs, Typing, Reels watch history), Anti-Delete DM Vault, Reel Loop Guard, Photo/Video Story Downloader, Exact Dates & Profile Switcher for Instagram Web.',
-    version: '0.1.0',
+      'Local-first Ghost Mode (Stories, DMs, Typing, Reels watch history), Anti-Delete DM Vault, Scheduled DMs (/schedule), Story Studio, Max-Quality Carousel & Story Downloader, Reel Loop Guard & Multi-Account Switcher for Instagram Web.',
+    version: '1.0.0',
     permissions: [
       'storage',
       'unlimitedStorage',
       'cookies',
       'declarativeNetRequest',
       'downloads',
+      'alarms',
     ],
     host_permissions: [
       'https://www.instagram.com/*',

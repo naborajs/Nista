@@ -21,7 +21,7 @@ export const TYPING_URL_RE =
   /\/api\/v1\/direct_v2\/threads\/(?:([^/]+)\/)?indicate_activity|\/direct_v2\/.*typing/i;
 
 export const REELS_WATCH_URL_RE =
-  /\/api\/v1\/(?:clips\/write_seen_state|media\/[^/]+\/seen|media\/seen|ads\/track)|\/logging_client_events/i;
+  /\/api\/v1\/(?:clips\/write_seen_state|media\/[^/]+\/seen|ads\/track)|\/logging_client_events/i;
 
 export const LIVE_HEARTBEAT_URL_RE =
   /\/api\/v1\/live\/[^/]+\/(?:heartbeat_and_get_viewer_count|get_viewer_list|join|seen|ping)/i;
@@ -29,10 +29,10 @@ export const LIVE_HEARTBEAT_URL_RE =
 // GraphQL friendly operation names (NEVER scan raw request bodies — read queries frequently
 // contain field/variable names like last_read_watermark_ts, view_seen_at, or is_typing).
 const STORY_SEEN_GQL_RE =
-  /(?:PolarisStories.*Seen|Story.*Seen|Reel.*Seen|stories_reel_seen|usePolarisStoriesV3SeenMutation)/i;
+  /(?:PolarisStories.*Seen|Story.*Seen|Reel.*Seen|stories_reel_seen|stories__reel__seen|story_seen|reel_seen|usePolarisStoriesV3SeenMutation)/i;
 
 const DM_SEEN_GQL_RE =
-  /(?:Direct.*(?:MarkSeen|SeenMutation|ReadReceipt)|mark_thread_seen|mark_seen|send_read_receipt|igd_read_receipt)/i;
+  /(?:Direct.*(?:Mark(?:Thread|Item|Message)?(?:Seen|Read)|SeenMutation|ReadReceipt)|mark_(?:thread_|item_)?(?:seen|read)|send_read_receipt|igd_read_receipt)/i;
 
 const DM_SEND_GQL_RE =
   /(?:Direct.*Send(?:Message|Text|Media)|send_text_message|send_message|LSThreadSendMessage)/i;
@@ -49,9 +49,10 @@ const LIVE_GQL_RE =
 const STRICT_MUTATION_RE =
   /(?:seen|read.?receipt|mark.?read|typing|activity.?indicator|heartbeat|impression|watch.?time|playback.?event)/i;
 
-// Explicit read-only GraphQL queries must NEVER be blocked or DM threads and profile grids crash
-// with "Something went wrong" / blank "Your messages".
-const GQL_READ_QUERY_RE = /Query$/i;
+// Explicit read-only GraphQL queries (including Relay _connection/_defer/_fragment/_stream variants)
+// must NEVER be blocked or DM threads and profile grids crash with "Something went wrong".
+const GQL_READ_QUERY_RE =
+  /(?:Query(?:_(?:connection|defer|fragment|stream|pagination|\d+))*|PaginationQuery|FetchQuery|RefetchQuery|Connection)$/i;
 
 // WebSocket / MQTT payload markers — strictly match outgoing WRITE actions/tasks only,
 // NOT passive field names present in thread fetch/sync payloads.
@@ -88,7 +89,8 @@ export function isOutgoingStoryLikeHttp(
     bodyText.match(/media_id=([0-9]{6,})/);
   if (STORY_LIKE_URL_RE.test(url)) {
     // Exclude normal feed post likes when body doesn't indicate story
-    if (/\/media\/[^/]+\/like/i.test(url) && !/story|reel/i.test(bodyText) && !/stories/i.test(location.pathname)) {
+    const onStoriesRoute = typeof location !== 'undefined' && /stories/i.test(location.pathname);
+    if (/\/media\/[^/]+\/like/i.test(url) && !/story|reel/i.test(bodyText) && !onStoriesRoute) {
       return { isLike: false };
     }
     return { isLike: true, mediaId: mediaMatch?.[1] };
@@ -103,7 +105,8 @@ export function extractThreadIdFromText(text: string): string | undefined {
   const m =
     text.match(/"thread_id"\s*:\s*"?(\d{6,})"?/) ||
     text.match(/thread_id=(\d{6,})/) ||
-    text.match(/\/threads\/(\d{6,})/);
+    text.match(/\/threads\/(\d{6,})/) ||
+    text.match(/"thread_key"\s*:\s*"?(\d{6,})"?/);
   return m?.[1];
 }
 
@@ -130,11 +133,11 @@ export function classifyOutgoingHttp(
   const upperMethod = method.toUpperCase();
   const isMutation = upperMethod === 'POST' || upperMethod === 'PUT' || upperMethod === 'PATCH';
   const threadId = extractThreadIdFromText(url) || extractThreadIdFromText(bodyText);
-  const friendly = extractGqlFriendlyName(bodyText);
+  const friendly = extractGqlFriendlyName(bodyText) || extractGqlFriendlyName(url);
   const isGraphql = /\/graphql/i.test(url);
 
   // Never block GraphQL read-only Queries (prevents breaking DM thread loading & Profile grids)
-  if (isGraphql && friendly && GQL_READ_QUERY_RE.test(friendly)) {
+  if (isGraphql && friendly && GQL_READ_QUERY_RE.test(friendly) && !/Mutation/i.test(friendly)) {
     return null;
   }
 
@@ -248,7 +251,7 @@ export function isOutgoingDmSendHttp(url: string, bodyText: string): { isSend: b
   if (DM_SEND_URL_RE.test(url)) {
     return { isSend: true, threadId };
   }
-  const friendly = extractGqlFriendlyName(bodyText);
+  const friendly = extractGqlFriendlyName(bodyText) || extractGqlFriendlyName(url);
   if (friendly && DM_SEND_GQL_RE.test(friendly)) {
     return { isSend: true, threadId };
   }
@@ -289,7 +292,7 @@ export function classifyOutgoingWsPayload(
     };
   }
 
-  if (settings.hideStorySeen && WS_STORY_SEEN_RE.test(text)) {
+  if (settings.hideStorySeen && WS_STORY_SEEN_RE.test(text) && !isSend) {
     return {
       block: { category: 'story_seen', detail: 'Blocked WebSocket story seen frame' },
       isSend: false,

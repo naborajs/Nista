@@ -244,6 +244,17 @@ describe('Ghost Mode HTTP classification (patterns.ts)', () => {
       null,
     );
 
+    // Turning Story Ghost OFF must allow /api/v1/media/seen/ even when Reels watch history is paused
+    assert.equal(
+      classifyOutgoingHttp(
+        'https://www.instagram.com/api/v1/media/seen/',
+        'POST',
+        '',
+        makeGhostSettings({ hideStorySeen: false, pauseReelsWatchHistory: true }),
+      ),
+      null,
+    );
+
     const gqlRes = classifyOutgoingHttp(
       'https://www.instagram.com/api/graphql',
       'POST',
@@ -280,6 +291,46 @@ describe('Ghost Mode HTTP classification (patterns.ts)', () => {
       strict,
     );
     assert.equal(guarded?.category, 'strict_guard');
+
+    // Relay _connection / _defer / _fragment read queries must never be blocked even in strictLockMode
+    assert.equal(
+      classifyOutgoingHttp(
+        'https://www.instagram.com/graphql/query',
+        'POST',
+        'fb_api_req_friendly_name=PolarisProfilePostsTabContentQuery_connection&variables={"seen_state":1}',
+        strict,
+      ),
+      null,
+    );
+    assert.equal(
+      classifyOutgoingHttp(
+        'https://www.instagram.com/graphql/query',
+        'POST',
+        'fb_api_req_friendly_name=DirectThreadMessagesQuery_connection&variables={"last_read_watermark_ts":1}',
+        strict,
+      ),
+      null,
+    );
+    assert.equal(
+      classifyOutgoingHttp(
+        'https://www.instagram.com/graphql/query?fb_api_req_friendly_name=PolarisProfilePostsTabContentQuery_defer_0',
+        'POST',
+        'variables={"seen_state":1}',
+        strict,
+      ),
+      null,
+    );
+
+    // Friendly name passed via query string is still classified for mutations
+    assert.equal(
+      classifyOutgoingHttp(
+        'https://www.instagram.com/api/graphql?fb_api_req_friendly_name=PolarisDirectMarkThreadReadMutation',
+        'POST',
+        '',
+        strict,
+      )?.category,
+      'dm_seen',
+    );
   });
 });
 
@@ -322,6 +373,13 @@ describe('Ghost Mode WebSocket & helpers (patterns.ts)', () => {
     assert.equal(sendWs.isSend, true);
     assert.equal(sendWs.threadId, '88776655');
 
+    const storyReplyWs = classifyOutgoingWsPayload(
+      '{"action":"reply_text","thread_id":"88776655","view_seen_at":1700000000}',
+      settings,
+    );
+    assert.equal(storyReplyWs.block, null);
+    assert.equal(storyReplyWs.isSend, true);
+
     const unknownReadWs = classifyOutgoingWsPayload(
       '{"tasks":[{"op":"mark_as_seen"}],"mutation_token":"xyz"}',
       settings,
@@ -340,5 +398,6 @@ describe('Ghost Mode WebSocket & helpers (patterns.ts)', () => {
       'PolarisStoriesV3SeenMutation',
     );
     assert.equal(extractThreadIdFromText('/api/v1/direct_v2/threads/99887766/seen/'), '99887766');
+    assert.equal(extractThreadIdFromText('{"thread_key":"340282366841710"}'), '340282366841710');
   });
 });

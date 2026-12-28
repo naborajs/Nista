@@ -95,4 +95,13 @@ describe('Settings defaults & migration (shared/constants.ts)', () => {
     assert.equal(DEFAULT_SETTINGS.ux.loopStories, true);
     assert.equal(DEFAULT_SETTINGS.downloads.bundleCarouselAsZip, true);
   });
+
+  it('supports coral-light and coral-dark themes cleanly in mergeSettings', () => {
+    const light = mergeSettings(DEFAULT_SETTINGS, { focus: { theme: 'coral-light' } });
+    const dark = mergeSettings(DEFAULT_SETTINGS, { focus: { theme: 'coral-dark' } });
+    assert.equal(light.focus.theme, 'coral-light');
+    assert.equal(dark.focus.theme, 'coral-dark');
+    assert.equal(light.ux.showInstagramSidebar, false);
+    assert.equal(dark.ux.videoControlsEnabled, true);
+  });
 });

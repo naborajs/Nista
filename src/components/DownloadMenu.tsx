@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Download, ExternalLink, Film, FolderOpen, Image as ImageIcon, Layers, Music, X } from 'lucide-react';
-import type { ActiveMediaContext } from '../features/media-actions';
+import { isNonBlobHttpUrl, type ActiveMediaContext } from '../features/media-actions';
 import type { DownloadSettings } from '../shared/types';
 
 interface Props {
@@ -25,6 +25,23 @@ export const DownloadMenu: React.FC<Props> = ({
 
   const top = Math.min(window.innerHeight - 310, Math.max(12, anchorRect.bottom + 8));
   const left = Math.min(window.innerWidth - 270, Math.max(12, anchorRect.right - 252));
+
+  const preferPhoto =
+    !ctx.currentVideoUrl ||
+    Boolean(ctx.isStory && ctx.hasMusicOrAudio && downloadSettings.preferPhotoForMusicStories);
+
+  const externalTarget =
+    ctx.currentVideoUrl && !preferPhoto
+      ? isNonBlobHttpUrl(ctx.currentVideoUrl)
+        ? ctx.currentVideoUrl
+        : isNonBlobHttpUrl(ctx.currentImageUrl)
+          ? ctx.currentImageUrl
+          : undefined
+      : isNonBlobHttpUrl(ctx.currentImageUrl)
+        ? ctx.currentImageUrl
+        : isNonBlobHttpUrl(ctx.currentVideoUrl)
+          ? ctx.currentVideoUrl
+          : undefined;
 
   return (
     <div className="nista-popover" style={{ top, left, width: 256 }}>
@@ -70,7 +87,7 @@ export const DownloadMenu: React.FC<Props> = ({
         {(ctx.currentImageUrl || ctx.currentVideoUrl) && (
           <button
             type="button"
-            className="nista-btn primary"
+            className={`nista-btn ${preferPhoto ? 'primary' : ''}`}
             onClick={() => {
               onAction('photo', category, reason.trim() || undefined);
               onClose();
@@ -83,7 +100,7 @@ export const DownloadMenu: React.FC<Props> = ({
         {ctx.currentVideoUrl && (
           <button
             type="button"
-            className="nista-btn"
+            className={`nista-btn ${!preferPhoto ? 'primary' : ''}`}
             onClick={() => {
               onAction('video', category, reason.trim() || undefined);
               onClose();
@@ -120,13 +137,12 @@ export const DownloadMenu: React.FC<Props> = ({
           </button>
         )}
 
-        {(ctx.currentImageUrl || ctx.currentVideoUrl) && (
+        {externalTarget && (
           <button
             type="button"
             className="nista-btn"
             onClick={() => {
-              const target = ctx.currentVideoUrl && !ctx.hasMusicOrAudio ? ctx.currentVideoUrl : ctx.currentImageUrl || ctx.currentVideoUrl!;
-              onOpenExternal(target);
+              onOpenExternal(externalTarget);
               onClose();
             }}
           >

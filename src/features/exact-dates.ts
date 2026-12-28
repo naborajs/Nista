@@ -23,8 +23,8 @@ export function enhanceExactDates(ux: UxSettings): void {
       continue;
     }
 
-    const compact = formatCompactDate(ms, ux.exactDate24h);
-    const full = formatExactDate(ms, ux.exactDate24h);
+    const compact = formatCompactDate(ms, ux.exactDate24h, ux.timeZone);
+    const full = formatExactDate(ms, ux.exactDate24h, ux.timeZone);
     el.setAttribute('title', `${full} — click to copy`);
 
     if (!ux.exactDateInline) {

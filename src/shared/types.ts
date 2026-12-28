@@ -69,6 +69,7 @@ export interface UxSettings {
   exactDatesEnabled: boolean;
   exactDateInline: boolean;
   exactDate24h: boolean;
+  timeZone: string;
   copyToolsEnabled: boolean;
   profileZoomEnabled: boolean;
   rememberReelsVolume: boolean;
@@ -129,6 +130,7 @@ export interface VaultMessage {
   mediaBlobKey?: string;
   deletedAt?: number;
   source: 'api' | 'websocket';
+  ownerUserId?: string;
 }
 
 export interface StoryHistoryEntry {
@@ -140,6 +142,7 @@ export interface StoryHistoryEntry {
   viewedAt: number;
   takenAt?: number;
   storyUrl?: string;
+  ownerUserId?: string;
 }
 
 export interface StoryViewerRecord {
@@ -150,11 +153,13 @@ export interface StoryViewerRecord {
   fullName?: string;
   avatarUrl?: string;
   liked: boolean;
+  likedExplicit?: boolean;
   likedAt?: number;
   unlikedAt?: number;
   firstDetectedAt: number;
   lastDetectedAt: number;
   viewOrder?: number;
+  ownerUserId?: string;
 }
 
 export interface MediaVariant {
@@ -193,6 +198,8 @@ export interface DownloadLogEntry {
   mediaType: 'image' | 'video' | 'audio' | 'zip';
   sourceUrl?: string;
   username?: string;
+  fileSize?: number;
+  ownerUserId?: string;
   at: number;
 }
 
@@ -201,6 +208,34 @@ export interface AutoSavedStoryRecord {
   username: string;
   mediaType: 'image' | 'video';
   savedAt: number;
+}
+
+export interface ScheduledStoryRecord {
+  id: string;
+  dataUrl: string;
+  caption?: string;
+  overlayText?: string;
+  linkUrl?: string;
+  linkLabel?: string;
+  closeFriendsOnly?: boolean;
+  scheduledAt: number;
+  createdAt: number;
+  status: 'pending' | 'publishing' | 'published' | 'failed';
+  error?: string;
+  mediaId?: string;
+  fileName?: string;
+}
+
+export interface ScheduledDmRecord {
+  id: string;
+  threadId: string;
+  recipientName?: string;
+  text: string;
+  scheduledAt: number;
+  createdAt: number;
+  status: 'pending' | 'sending' | 'sent' | 'failed';
+  error?: string;
+  ownerUserId?: string;
 }
 
 export interface PinnedItem {
@@ -212,6 +247,7 @@ export interface PinnedItem {
   thumbnailUrl?: string;
   caption?: string;
   pinnedAt: number;
+  ownerUserId?: string;
 }
 
 export interface QuickReplyTemplate {
@@ -298,7 +334,27 @@ export type BgMessage =
   | { type: 'NISTA_PROFILES_ADD_ACCOUNT' }
   | { type: 'NISTA_PROFILES_LOGOUT' }
   | { type: 'NISTA_TEMP_ALLOW_STORY_SEEN'; durationMs: number }
-  | { type: 'NISTA_PUBLISH_STORY_PHOTO'; dataUrl: string; caption?: string };
+  | {
+      type: 'NISTA_PUBLISH_STORY_PHOTO';
+      dataUrl: string;
+      caption?: string;
+      closeFriendsOnly?: boolean;
+      linkUrl?: string;
+    }
+  | {
+      type: 'NISTA_SCHEDULE_STORY';
+      record: Omit<ScheduledStoryRecord, 'id' | 'createdAt' | 'status'>;
+    }
+  | { type: 'NISTA_LIST_SCHEDULED_STORIES' }
+  | { type: 'NISTA_CANCEL_SCHEDULED_STORY'; id: string }
+  | { type: 'NISTA_PUBLISH_SCHEDULED_NOW'; id: string }
+  | {
+      type: 'NISTA_SCHEDULE_DM';
+      record: Omit<ScheduledDmRecord, 'id' | 'createdAt' | 'status'>;
+    }
+  | { type: 'NISTA_LIST_SCHEDULED_DMS'; threadId?: string }
+  | { type: 'NISTA_CANCEL_SCHEDULED_DM'; id: string }
+  | { type: 'NISTA_SEND_SCHEDULED_DM_NOW'; id: string };
 
 export type MainToIsoEvent =
   | { kind: 'ghost_event'; event: GhostEventLog }
@@ -310,11 +366,20 @@ export type MainToIsoEvent =
   | { kind: 'story_viewers'; storyId: string; viewers: Omit<StoryViewerRecord, 'key' | 'firstDetectedAt' | 'lastDetectedAt'>[] }
   | { kind: 'story_liked'; mediaId?: string; at: number }
   | { kind: 'reply_sent'; threadId?: string; at: number }
-  | { kind: 'active_profile_hint'; userId?: string; username?: string; avatarUrl?: string; fullName?: string };
+  | { kind: 'active_profile_hint'; userId?: string; username?: string; avatarUrl?: string; fullName?: string }
+  | {
+      kind: 'resolved_active_media';
+      reqId: string;
+      videoUrl?: string;
+      imageUrl?: string;
+      userId?: string;
+      mediaId?: string;
+    };
 
 export type IsoToMainEvent =
   | { kind: 'settings_sync'; settings: GhostSettings }
   | { kind: 'allow_mark_seen'; threadId?: string; durationMs: number; reason: 'manual' | 'reply' }
   | { kind: 'allow_story_seen'; durationMs: number; reason?: 'manual' | 'like' }
   | { kind: 'request_health' }
-  | { kind: 'reset_stats' };
+  | { kind: 'reset_stats' }
+  | { kind: 'resolve_active_media'; reqId: string; isStory: boolean; targetMediaId?: string };

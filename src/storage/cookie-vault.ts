@@ -12,9 +12,10 @@ const SESSION_COOKIE_NAMES = new Set(['sessionid', 'ds_user_id', 'shbid', 'shbts
 
 let vaultQueue: Promise<unknown> = Promise.resolve();
 let switchingInProgress = false;
+let switchGraceUntil = 0;
 
 export function isCookieSwitchInProgress(): boolean {
-  return switchingInProgress;
+  return switchingInProgress || Date.now() < switchGraceUntil;
 }
 
 function withVaultLock<T>(fn: () => Promise<T>): Promise<T> {
@@ -311,9 +312,75 @@ export async function deleteProfile(profileId: string): Promise<void> {
   });
 }
 
+async function setCookieResilient(c: chrome.cookies.Cookie): Promise<boolean> {
+  const host = c.domain.startsWith('.') ? c.domain.slice(1) : c.domain;
+  const isHostPrefix = c.name.startsWith('__Host-');
+  const secure = isHostPrefix || c.sameSite === 'no_restriction' ? true : Boolean(c.secure);
+  const path = isHostPrefix ? '/' : c.path || '/';
+  const scheme = secure ? 'https' : 'http';
+  const url = `${scheme}://${host}${path}`;
+
+  const base: chrome.cookies.SetDetails = {
+    url,
+    name: c.name,
+    value: c.value,
+    path,
+    secure,
+    httpOnly: c.httpOnly,
+    storeId: c.storeId,
+  };
+  if (c.sameSite && c.sameSite !== 'unspecified') {
+    base.sameSite = c.sameSite;
+  }
+  if (!isHostPrefix && !c.hostOnly && c.domain) {
+    base.domain = c.domain;
+  }
+  if (!c.session && typeof c.expirationDate === 'number') {
+    if (c.expirationDate > Date.now() / 1000) {
+      base.expirationDate = c.expirationDate;
+    } else if (SESSION_COOKIE_NAMES.has(c.name)) {
+      // Keep session cookie alive as a browser-session cookie instead of dropping it
+    } else {
+      return false;
+    }
+  }
+  if (c.partitionKey) {
+    try {
+      await chrome.cookies.set({ ...base, partitionKey: c.partitionKey });
+      return true;
+    } catch {
+      // retry without partitionKey below
+    }
+  }
+  try {
+    await chrome.cookies.set(base);
+    return true;
+  } catch {
+    // retry once without sameSite / domain restriction
+    const minimal: chrome.cookies.SetDetails = {
+      url: `https://www.instagram.com/`,
+      name: c.name,
+      value: c.value,
+      path: '/',
+      secure: true,
+      httpOnly: c.httpOnly,
+    };
+    if (!isHostPrefix && SESSION_COOKIE_NAMES.has(c.name)) {
+      minimal.domain = '.instagram.com';
+    }
+    try {
+      await chrome.cookies.set(minimal);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
 export async function switchToProfile(profileId: string): Promise<SavedProfileMeta> {
   return withVaultLock(async () => {
     switchingInProgress = true;
+    const previousCookies = await chrome.cookies.getAll({ domain: 'instagram.com' });
     try {
       const records = await loadAllRecords();
       const target = records.find((r) => r.meta.id === profileId);
@@ -328,11 +395,13 @@ export async function switchToProfile(profileId: string): Promise<SavedProfileMe
       }
 
       const targetCookies = await decryptCookies(target.cookiesEnc);
-      const existingCookies = await chrome.cookies.getAll({ domain: 'instagram.com' });
+      if (!targetCookies.some((c) => c.name === 'sessionid' && c.value)) {
+        throw new Error(`Saved session for @${target.meta.username} is missing sessionid. Please log in again.`);
+      }
 
       // Clear existing instagram.com cookies
       await Promise.all(
-        existingCookies.map((c) => {
+        previousCookies.map((c) => {
           const host = c.domain.startsWith('.') ? c.domain.slice(1) : c.domain;
           const url = `https://${host}${c.path || '/'}`;
           const details: chrome.cookies.CookieDetails = {
@@ -347,37 +416,30 @@ export async function switchToProfile(profileId: string): Promise<SavedProfileMe
         }),
       );
 
-      // Restore target cookies
+      // Restore target cookies resiliently (handles __Host-, partitionKey, sameSite, secure)
       for (const c of targetCookies) {
-        const host = c.domain.startsWith('.') ? c.domain.slice(1) : c.domain;
-        const details: chrome.cookies.SetDetails = {
-          url: `https://${host}${c.path || '/'}`,
-          name: c.name,
-          value: c.value,
-          path: c.path || '/',
-          secure: c.secure,
-          httpOnly: c.httpOnly,
-          sameSite: c.sameSite,
-          storeId: c.storeId,
-        };
-        if (!c.hostOnly && c.domain) {
-          details.domain = c.domain;
+        await setCookieResilient(c);
+      }
+
+      // Verify the switch actually took effect before reloading IG tabs!
+      const verifiedId = await getActiveUserId();
+      const verifiedSession = await chrome.cookies.get({
+        url: 'https://www.instagram.com/',
+        name: 'sessionid',
+      });
+      if (verifiedId !== profileId || !verifiedSession?.value) {
+        // Roll back to previous cookies so the user never gets unexpectedly logged out
+        for (const c of previousCookies) {
+          await setCookieResilient(c);
         }
-        if (!c.session && typeof c.expirationDate === 'number') {
-          details.expirationDate = c.expirationDate;
-        }
-        if (c.partitionKey) {
-          details.partitionKey = c.partitionKey;
-        }
-        try {
-          await chrome.cookies.set(details);
-        } catch {
-          // Skip restricted/expired cookie variants cleanly
-        }
+        throw new Error(
+          `Could not restore session for @${target.meta.username} (cookie may be expired). Re-add the account once.`,
+        );
       }
 
       target.meta.lastUsedAt = Date.now();
       await saveAllRecords(records);
+      switchGraceUntil = Date.now() + 2000;
 
       // Reload active Instagram tabs so the switched session takes effect immediately
       const tabs = await chrome.tabs.query({ url: 'https://www.instagram.com/*' });
