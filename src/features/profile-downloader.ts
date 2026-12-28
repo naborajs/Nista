@@ -1,17 +1,33 @@
 import {
+  buildStructuredPath,
   formatShortDate,
+  formatTimestampForFile,
   guessExtension,
   pickBestSrcset,
   sanitizeFilename,
   sanitizeFolderName,
 } from '../shared/format';
+import {
+  buildStoryGqlRequestBody,
+  extractStoriesFromGraphql,
+  extractStoriesFromHtml,
+  getTrackedUsersForAccount,
+} from '../shared/autosave';
+import { getActiveIgUserIdFromCookie } from '../shared/format';
 import { safeSendBg } from '../shared/runtime';
-import type { BatchDownloadItem, BgMessage, DownloadSettings, MediaMeta } from '../shared/types';
+import type {
+  BatchDownloadItem,
+  BgMessage,
+  DownloadSettings,
+  MediaMeta,
+  StoryGqlTemplate,
+} from '../shared/types';
 import { isStoryAutoSaved, markStoryAutoSaved } from '../storage/db';
+import { acquireBulkDownloadDirectory, saveBatchToDirectoryHandle } from './folder-writer';
 
 const IG_APP_ID = '936619743392459';
 const IG_ASBD_ID = '129477';
-const AUTO_CHECK_COOLDOWN_MS = 30 * 60 * 1000;
+const AUTO_CHECK_COOLDOWN_MS = 10 * 60 * 1000;
 const DEFAULT_MAX_FEED_ITEMS = 180;
 
 export interface ProfileInfo {
@@ -80,8 +96,11 @@ interface RawMediaNode {
   has_audio?: boolean;
   music_metadata?: unknown;
   story_music_stickers?: unknown[];
+  video_url?: string;
+  playable_url?: string;
   image_versions2?: { candidates?: Array<{ url?: string; width?: number; height?: number }> };
   video_versions?: Array<{ url?: string; width?: number; height?: number }>;
+  video_resources?: Array<{ src?: string; url?: string; width?: number; height?: number; config_width?: number; config_height?: number }>;
   carousel_media?: RawMediaNode[];
 }
 
@@ -141,18 +160,41 @@ function pickBestImage(node?: RawMediaNode): string | undefined {
 
 function pickBestVideo(node?: RawMediaNode): string | undefined {
   const list = node?.video_versions;
-  if (!Array.isArray(list) || !list.length) return undefined;
-  let bestUrl: string | undefined;
-  let bestScore = -1;
-  for (const v of list) {
-    if (!v?.url) continue;
-    const score = (v.width || 0) * (v.height || 0) || 1;
-    if (score > bestScore) {
-      bestScore = score;
-      bestUrl = v.url;
+  if (Array.isArray(list) && list.length) {
+    let bestUrl: string | undefined;
+    let bestScore = -1;
+    for (const v of list) {
+      if (!v?.url) continue;
+      const score = (v.width || 0) * (v.height || 0) || 1;
+      if (score > bestScore) {
+        bestScore = score;
+        bestUrl = v.url;
+      }
     }
+    if (bestUrl) return bestUrl;
   }
-  return bestUrl;
+  const resources = node?.video_resources;
+  if (Array.isArray(resources) && resources.length) {
+    let bestUrl: string | undefined;
+    let bestScore = -1;
+    for (const r of resources) {
+      const u = r?.url || r?.src;
+      if (!u) continue;
+      const score = (r.width ?? r.config_width ?? 0) * (r.height ?? r.config_height ?? 0) || 1;
+      if (score > bestScore) {
+        bestScore = score;
+        bestUrl = u;
+      }
+    }
+    if (bestUrl) return bestUrl;
+  }
+  if (typeof node?.video_url === 'string' && /^https?:\/\//i.test(node.video_url)) {
+    return node.video_url;
+  }
+  if (typeof node?.playable_url === 'string' && /^https?:\/\//i.test(node.playable_url)) {
+    return node.playable_url;
+  }
+  return undefined;
 }
 
 function nodeId(node: RawMediaNode): string {
@@ -164,9 +206,12 @@ function nodeDateTag(node: RawMediaNode): string {
 }
 
 function isMusicPhotoNode(node: RawMediaNode): boolean {
+  // Real videos (media_type === 2) must NEVER be downgraded to JPG thumbnails
+  if (node.media_type === 2) return false;
   return Boolean(
-    (Array.isArray(node.story_music_stickers) && node.story_music_stickers.length > 0) ||
-      node.music_metadata,
+    node.media_type === 1 &&
+      ((Array.isArray(node.story_music_stickers) && node.story_music_stickers.length > 0) ||
+        node.music_metadata),
   );
 }
 
@@ -578,47 +623,277 @@ export async function resolveProfileInfo(
   throw new Error(`Could not resolve profile ID for @${clean}. Try scrolling the page once and reopening.`);
 }
 
-export async function listActiveStoriesMeta(
+function readLivePageTokens(): { fbDtsg?: string; lsd?: string } {
+  let fbDtsg: string | undefined;
+  let lsd: string | undefined;
+  try {
+    const dtsgInput = document.querySelector('input[name="fb_dtsg"]') as HTMLInputElement | null;
+    if (dtsgInput?.value) fbDtsg = dtsgInput.value;
+    const scripts = Array.from(document.querySelectorAll('script'));
+    for (const sc of scripts) {
+      const txt = sc.textContent || '';
+      if (!fbDtsg && txt.includes('DTSGInitialData')) {
+        const m = txt.match(/"DTSGInitialData"[\s\S]{0,160}?"token"\s*:\s*"([^"]+)"/);
+        if (m?.[1]) fbDtsg = m[1];
+      }
+      if (!lsd && txt.includes('"LSD"')) {
+        const m = txt.match(/"LSD"[\s\S]{0,160}?"token"\s*:\s*"([^"]+)"/);
+        if (m?.[1]) lsd = m[1];
+      }
+      if (fbDtsg && lsd) break;
+    }
+  } catch {
+    // ignore DOM read errors
+  }
+  return { fbDtsg, lsd };
+}
+
+async function fetchStoriesViaGraphqlTemplate(
+  template: StoryGqlTemplate,
   userId: string,
   username: string,
   preferPhotoForMusicStories: boolean,
   signal?: AbortSignal,
-): Promise<StoryItemPreview[]> {
-  if (!userId) return [];
+): Promise<{ ok: boolean; stories: StoryItemPreview[]; error?: string }> {
+  const cleanUser = username.replace(/^@+/, '').trim().toLowerCase();
+  const tokens = readLivePageTokens();
+  const body = buildStoryGqlRequestBody(template, userId, tokens);
+  const headers: Record<string, string> = {
+    ...igHeaders(),
+    'content-type': 'application/x-www-form-urlencoded',
+  };
+  if (template.friendlyName) headers['x-fb-friendly-name'] = template.friendlyName;
+  const lsdVal = tokens.lsd || template.extraFields.lsd;
+  if (lsdVal) headers['x-fb-lsd'] = lsdVal;
+
+  const res = await fetch(template.endpoint || 'https://www.instagram.com/api/graphql', {
+    method: 'POST',
+    credentials: 'include',
+    headers,
+    body,
+    signal,
+  });
+  if (!res.ok) {
+    return { ok: false, stories: [], error: `gql:HTTP ${res.status}` };
+  }
+  const ct = (res.headers.get('content-type') || '').toLowerCase();
+  if (!ct.includes('json')) {
+    return { ok: false, stories: [], error: 'gql:non-JSON' };
+  }
+  const json = (await res.json()) as { errors?: Array<{ message?: string }> };
+  const extracted = extractStoriesFromGraphql(json, cleanUser, preferPhotoForMusicStories, userId);
+  if (extracted.length > 0) {
+    const storyDir = buildStructuredPath('Stories', cleanUser);
+    return {
+      ok: true,
+      stories: extracted.map((c) => ({
+        storyId: c.storyId,
+        url: c.url,
+        thumbUrl: c.kind === 'image' ? c.url : undefined,
+        takenAt: c.takenAt,
+        kind: c.kind,
+        subfolder: storyDir,
+        filename: c.filename,
+      })),
+    };
+  }
+  if (json.errors?.length) {
+    return { ok: false, stories: [], error: `gql:${json.errors[0]?.message || 'error'}` };
+  }
+  return { ok: true, stories: [] };
+}
+
+export async function listActiveStoriesWithDiagnostics(
+  userId: string,
+  username: string,
+  preferPhotoForMusicStories: boolean,
+  signal?: AbortSignal,
+  gqlTemplate?: StoryGqlTemplate | null,
+): Promise<{ stories: StoryItemPreview[]; error?: string }> {
+  if (!userId) return { stories: [], error: 'Missing userId' };
+  const cleanUser = username.replace(/^@+/, '').trim().toLowerCase();
+  const errors: string[] = [];
+  let anySucceeded = false;
   let nodes: RawMediaNode[] = [];
-  // Primary: /feed/user/{userId}/story/ (avoids HTTP 500 on deprecated GET /reels_media/)
+
+  // 0. Priority: Learned self-healing GraphQL story query (uses live Instagram doc_id!)
+  let activeTpl = gqlTemplate || null;
+  if (!activeTpl) {
+    try {
+      const store = await chrome.storage.local.get('nista_story_gql_template_v1');
+      activeTpl = (store?.nista_story_gql_template_v1 as StoryGqlTemplate | undefined) || null;
+    } catch {
+      // ignore
+    }
+  }
+  if (activeTpl?.docId) {
+    try {
+      const gqlRes = await fetchStoriesViaGraphqlTemplate(
+        activeTpl,
+        userId,
+        cleanUser,
+        preferPhotoForMusicStories,
+        signal,
+      );
+      if (gqlRes.ok && gqlRes.stories.length > 0) {
+        return { stories: gqlRes.stories };
+      }
+      if (gqlRes.ok) {
+        anySucceeded = true;
+      } else if (gqlRes.error) {
+        errors.push(gqlRes.error);
+      }
+    } catch (err) {
+      if ((err as Error).name === 'AbortError') throw err;
+      errors.push(`gql:${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  // 1. Primary: /feed/user/{userId}/story/ (avoids HTTP 500 on deprecated GET /reels_media/)
   try {
     const storyJson = await igGetJson<{ reel?: { items?: RawMediaNode[] } }>(
       `https://www.instagram.com/api/v1/feed/user/${encodeURIComponent(userId)}/story/`,
       signal,
     );
+    anySucceeded = true;
     nodes = storyJson.reel?.items || [];
   } catch (err) {
     if ((err as Error).name === 'AbortError') throw err;
+    errors.push(`story:${err instanceof Error ? err.message : String(err)}`);
   }
-  if (!nodes.length) {
-    const json = await igGetJson<{
-      reels?: Record<string, { items?: RawMediaNode[] }>;
-      reels_media?: Array<{ items?: RawMediaNode[] }>;
-      reel?: { items?: RawMediaNode[] };
-    }>(`https://www.instagram.com/api/v1/feed/reels_media/?reel_ids=${encodeURIComponent(userId)}`, signal);
 
-    nodes =
-      json.reels?.[userId]?.items ||
-      json.reels_media?.[0]?.items ||
-      json.reel?.items ||
-      [];
+  // 2. Fallback: /api/v1/feed/reels_tray/ (live home tray; contains full items when followed)
+  if (!nodes.length) {
+    try {
+      const trayJson = await igGetJson<{
+        tray?: Array<{
+          id?: string | number;
+          user?: { pk?: string | number; id?: string | number; username?: string };
+          items?: RawMediaNode[];
+        }>;
+      }>('https://www.instagram.com/api/v1/feed/reels_tray/', signal);
+      anySucceeded = true;
+      const hit = (trayJson.tray || []).find(
+        (r) =>
+          String(r.id || '') === userId ||
+          String(r.user?.pk || r.user?.id || '') === userId ||
+          (r.user?.username || '').toLowerCase() === cleanUser,
+      );
+      if (hit?.items?.length) {
+        nodes = hit.items;
+      }
+    } catch (err) {
+      if ((err as Error).name === 'AbortError') throw err;
+      errors.push(`tray:${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  // 3. Fallback: POST /api/v1/feed/reels_media/
+  if (!nodes.length) {
+    try {
+      const postRes = await fetch('https://www.instagram.com/api/v1/feed/reels_media/', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          ...igHeaders(),
+          'content-type': 'application/x-www-form-urlencoded',
+        },
+        body: new URLSearchParams({ reel_ids: userId }).toString(),
+        signal,
+      });
+      if (postRes.ok) {
+        const ct = (postRes.headers.get('content-type') || '').toLowerCase();
+        if (ct.includes('json')) {
+          anySucceeded = true;
+          const pJson = (await postRes.json()) as {
+            reels?: Record<string, { items?: RawMediaNode[] }>;
+            reels_media?: Array<{ items?: RawMediaNode[] }>;
+            reel?: { items?: RawMediaNode[] };
+          };
+          nodes = pJson.reels?.[userId]?.items || pJson.reels_media?.[0]?.items || pJson.reel?.items || [];
+        } else {
+          errors.push('post_reels:non-JSON');
+        }
+      } else {
+        errors.push(`post_reels:HTTP ${postRes.status}`);
+      }
+    } catch (err) {
+      if ((err as Error).name === 'AbortError') throw err;
+      errors.push(`post_reels:${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  // 4. Fallback: GET /api/v1/feed/reels_media/
+  if (!nodes.length) {
+    try {
+      const json = await igGetJson<{
+        reels?: Record<string, { items?: RawMediaNode[] }>;
+        reels_media?: Array<{ items?: RawMediaNode[] }>;
+        reel?: { items?: RawMediaNode[] };
+      }>(`https://www.instagram.com/api/v1/feed/reels_media/?reel_ids=${encodeURIComponent(userId)}`, signal);
+      anySucceeded = true;
+      nodes =
+        json.reels?.[userId]?.items ||
+        json.reels_media?.[0]?.items ||
+        json.reel?.items ||
+        [];
+    } catch (err) {
+      if ((err as Error).name === 'AbortError') throw err;
+      errors.push(`get_reels:${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  // 5. Fallback: GET /stories/{username}/ HTML inline JSON (zero seen receipt sent!)
+  if (!nodes.length) {
+    try {
+      const htmlRes = await fetch(`https://www.instagram.com/stories/${encodeURIComponent(cleanUser)}/`, {
+        credentials: 'include',
+        signal,
+      });
+      if (htmlRes.ok) {
+        const html = await htmlRes.text();
+        const extracted = extractStoriesFromHtml(html, cleanUser, preferPhotoForMusicStories);
+        if (extracted.length > 0) {
+          const storyDir = buildStructuredPath('Stories', cleanUser);
+          return {
+            stories: extracted.map((c) => ({
+              storyId: c.storyId,
+              url: c.url,
+              thumbUrl: c.kind === 'image' ? c.url : undefined,
+              takenAt: c.takenAt,
+              kind: c.kind,
+              subfolder: storyDir,
+              filename: c.filename,
+            })),
+          };
+        }
+        errors.push('story_html:no-story-json');
+      } else {
+        errors.push(`story_html:HTTP ${htmlRes.status}`);
+      }
+    } catch (err) {
+      if ((err as Error).name === 'AbortError') throw err;
+      errors.push(`story_html:${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  if (!nodes.length) {
+    if (!anySucceeded && errors.length) {
+      return { stories: [], error: errors.join(' | ') };
+    }
+    return { stories: [], error: errors.length ? errors.join(' | ') : undefined };
   }
 
   const out: StoryItemPreview[] = [];
-  const safeUser = sanitizeFilename(username);
+  const safeUser = sanitizeFilename(cleanUser || username);
 
   for (const node of nodes) {
     const id = String(node.pk || node.id || '').split('_')[0] || nodeId(node);
-    const dateTag = nodeDateTag(node);
+    const tsTag = node.taken_at ? formatTimestampForFile(node.taken_at * 1000) : nodeDateTag(node);
     const imgUrl = pickBestImage(node);
     const vidUrl = pickBestVideo(node);
     const musicPhoto = isMusicPhotoNode(node);
+    const storyDir = buildStructuredPath('Stories', cleanUser || username);
 
     if (preferPhotoForMusicStories && musicPhoto && imgUrl) {
       out.push({
@@ -627,8 +902,8 @@ export async function listActiveStoriesMeta(
         thumbUrl: imgUrl,
         takenAt: node.taken_at ? node.taken_at * 1000 : undefined,
         kind: 'image',
-        subfolder: 'Stories',
-        filename: `${safeUser}_${dateTag}_story_${id}.${guessExtension(imgUrl, 'image')}`,
+        subfolder: storyDir,
+        filename: `${safeUser}_${tsTag}_story_${id}.${guessExtension(imgUrl, 'image')}`,
       });
     } else if (vidUrl) {
       out.push({
@@ -637,8 +912,8 @@ export async function listActiveStoriesMeta(
         thumbUrl: imgUrl,
         takenAt: node.taken_at ? node.taken_at * 1000 : undefined,
         kind: 'video',
-        subfolder: 'Stories',
-        filename: `${safeUser}_${dateTag}_story_${id}.mp4`,
+        subfolder: storyDir,
+        filename: `${safeUser}_${tsTag}_story_${id}.mp4`,
       });
     } else if (imgUrl) {
       out.push({
@@ -647,12 +922,22 @@ export async function listActiveStoriesMeta(
         thumbUrl: imgUrl,
         takenAt: node.taken_at ? node.taken_at * 1000 : undefined,
         kind: 'image',
-        subfolder: 'Stories',
-        filename: `${safeUser}_${dateTag}_story_${id}.${guessExtension(imgUrl, 'image')}`,
+        subfolder: storyDir,
+        filename: `${safeUser}_${tsTag}_story_${id}.${guessExtension(imgUrl, 'image')}`,
       });
     }
   }
-  return out;
+  return { stories: out };
+}
+
+export async function listActiveStoriesMeta(
+  userId: string,
+  username: string,
+  preferPhotoForMusicStories: boolean,
+  signal?: AbortSignal,
+): Promise<StoryItemPreview[]> {
+  const res = await listActiveStoriesWithDiagnostics(userId, username, preferPhotoForMusicStories, signal);
+  return res.stories;
 }
 
 export async function fetchProfileStories(
@@ -791,7 +1076,7 @@ export async function listProfileFeedPreviews(
             const slide: BatchDownloadItem = {
               url: vidUrl,
               kind: 'video',
-              subfolder: 'Reels',
+              subfolder: buildStructuredPath('Reels', username),
               filename: `${safeUser}_${dateTag}_${code}.mp4`,
             };
             items.push({
@@ -839,14 +1124,20 @@ export async function listProfileFeedPreviews(
               slides.push({
                 url: vUrl,
                 kind: 'video',
-                subfolder: isCarousel ? `Posts/${dateTag}_${code}` : node.product_type === 'clips' ? 'Reels' : 'Videos',
+                subfolder: isCarousel
+                  ? buildStructuredPath('Posts', username, `Carousels/${dateTag}_${code}`)
+                  : node.product_type === 'clips'
+                    ? buildStructuredPath('Reels', username)
+                    : buildStructuredPath('Videos', username),
                 filename: `${safeUser}_${dateTag}_${code}${pad}.mp4`,
               });
             } else if (iUrl) {
               slides.push({
                 url: iUrl,
                 kind: 'image',
-                subfolder: isCarousel ? `Posts/${dateTag}_${code}` : 'Photos',
+                subfolder: isCarousel
+                  ? buildStructuredPath('Posts', username, `Carousels/${dateTag}_${code}`)
+                  : buildStructuredPath('Posts', username, 'Single'),
                 filename: `${safeUser}_${dateTag}_${code}${pad}.${guessExtension(iUrl, 'image')}`,
               });
             }
@@ -923,6 +1214,7 @@ export async function downloadSelectedBatch(
   label: string,
   asZip: boolean,
   onProgress?: (p: ProgressUpdate) => void,
+  dirHandle?: FileSystemDirectoryHandle | null,
 ): Promise<ProfileDownloadResult> {
   if (!items.length) return { ok: false, count: 0, message: 'No items selected.' };
   const safeUser = sanitizeFilename(username);
@@ -967,14 +1259,20 @@ export async function downloadSelectedBatch(
                   resolvedItems.push({
                     url: vUrl,
                     kind: 'video',
-                    subfolder: isMulti ? `Posts/${dateTag}_${code}` : node.product_type === 'clips' ? 'Reels' : 'Videos',
+                    subfolder: isMulti
+                      ? buildStructuredPath('Posts', username, `Carousels/${dateTag}_${code}`)
+                      : node.product_type === 'clips'
+                        ? buildStructuredPath('Reels', username)
+                        : buildStructuredPath('Videos', username),
                     filename: `${safeUser}_${dateTag}_${code}${pad}.mp4`,
                   });
                 } else if (iUrl) {
                   resolvedItems.push({
                     url: iUrl,
                     kind: 'image',
-                    subfolder: isMulti ? `Posts/${dateTag}_${code}` : 'Photos',
+                    subfolder: isMulti
+                      ? buildStructuredPath('Posts', username, `Carousels/${dateTag}_${code}`)
+                      : buildStructuredPath('Posts', username, 'Single'),
                     filename: `${safeUser}_${dateTag}_${code}${pad}.${guessExtension(iUrl, 'image')}`,
                   });
                 }
@@ -996,6 +1294,35 @@ export async function downloadSelectedBatch(
   if (resolvedItems.length === 1 && !asZip) {
     return downloadSingleProfileItem(resolvedItems[0]!, username, label);
   }
+  if (!asZip && resolvedItems.length > 1) {
+    let targetDir = dirHandle ?? null;
+    if (!targetDir) {
+      const acquired = await acquireBulkDownloadDirectory();
+      if (acquired.status === 'cancelled') {
+        return { ok: false, count: 0, message: 'Download cancelled.' };
+      }
+      if (acquired.status === 'granted') {
+        targetDir = acquired.handle;
+      }
+    }
+    if (targetDir) {
+      const res = await saveBatchToDirectoryHandle(targetDir, resolvedItems, {
+        rootFolder: undefined,
+        reason: label,
+        username,
+        onProgress: (done, total) =>
+          onProgress?.({ stage: `Saving ${done}/${total} to ${targetDir!.name}…`, collected: done }),
+      });
+      window.dispatchEvent(new CustomEvent('nista:counts-changed'));
+      return res.ok
+        ? {
+            ok: true,
+            count: res.count,
+            message: `Saved ${res.count} file${res.count === 1 ? '' : 's'} to ${res.folderName}/`,
+          }
+        : { ok: false, count: 0, message: res.error || 'Download failed.' };
+    }
+  }
   const zipName = `${safeUser}_${sanitizeFilename(label)}_${formatShortDate(Date.now())}.zip`;
   onProgress?.({
     stage: asZip ? `Zipping ${resolvedItems.length} selected items…` : `Downloading ${resolvedItems.length} selected items…`,
@@ -1004,7 +1331,7 @@ export async function downloadSelectedBatch(
   const res = (await safeSendBg({
     type: 'NISTA_DOWNLOAD_BATCH',
     items: resolvedItems,
-    category: safeUser,
+    category: asZip ? buildStructuredPath('Profiles', username) : undefined,
     reason: label,
     username,
     asZip,
@@ -1058,22 +1385,22 @@ export async function fetchHighlightItemsByIds(
           out.push({
             url: imgUrl,
             kind: 'image',
-            subfolder: `Highlights/${hTitle}`,
-            filename: `${safeUser}_${dateTag}_${id}.${guessExtension(imgUrl, 'image')}`,
+            subfolder: buildStructuredPath('Highlights', username, hTitle),
+            filename: `${safeUser}_${hTitle}_${dateTag}_${id}.${guessExtension(imgUrl, 'image')}`,
           });
         } else if (vidUrl) {
           out.push({
             url: vidUrl,
             kind: 'video',
-            subfolder: `Highlights/${hTitle}`,
-            filename: `${safeUser}_${dateTag}_${id}.mp4`,
+            subfolder: buildStructuredPath('Highlights', username, hTitle),
+            filename: `${safeUser}_${hTitle}_${dateTag}_${id}.mp4`,
           });
         } else if (imgUrl) {
           out.push({
             url: imgUrl,
             kind: 'image',
-            subfolder: `Highlights/${hTitle}`,
-            filename: `${safeUser}_${dateTag}_${id}.${guessExtension(imgUrl, 'image')}`,
+            subfolder: buildStructuredPath('Highlights', username, hTitle),
+            filename: `${safeUser}_${hTitle}_${dateTag}_${id}.${guessExtension(imgUrl, 'image')}`,
           });
         }
       }
@@ -1117,7 +1444,7 @@ export async function downloadSingleProfileItem(
     payload: {
       url: item.url,
       filename: item.filename,
-      category: item.subfolder ? `${safeUser}/${item.subfolder}` : safeUser,
+      category: item.subfolder || buildStructuredPath('Posts', username, 'Single'),
       reason,
       mediaType: item.kind,
       username,
@@ -1135,6 +1462,7 @@ export async function downloadSelectedHighlight(
   downloadSettings: DownloadSettings,
   onProgress?: (p: ProgressUpdate) => void,
   signal?: AbortSignal,
+  dirHandle?: FileSystemDirectoryHandle | null,
 ): Promise<ProfileDownloadResult> {
   const safeUser = sanitizeFilename(username);
   const safeTitle = sanitizeFilename(highlight.title || 'highlight');
@@ -1153,11 +1481,39 @@ export async function downloadSelectedHighlight(
     return downloadSingleProfileItem(items[0]!, username, `Highlight: ${highlight.title}`);
   }
   const asZip = downloadSettings.bundleCarouselAsZip;
+  if (!asZip && items.length > 1) {
+    let targetDir = dirHandle ?? null;
+    if (!targetDir) {
+      const acquired = await acquireBulkDownloadDirectory();
+      if (acquired.status === 'cancelled') {
+        return { ok: false, count: 0, message: 'Download cancelled.' };
+      }
+      if (acquired.status === 'granted') targetDir = acquired.handle;
+    }
+    if (targetDir) {
+      const res = await saveBatchToDirectoryHandle(targetDir, items, {
+        rootFolder: undefined,
+        reason: `Highlight: ${highlight.title}`,
+        username,
+        signal,
+        onProgress: (done, total) =>
+          onProgress?.({ stage: `Saving ${done}/${total} to ${targetDir!.name}…`, collected: done }),
+      });
+      window.dispatchEvent(new CustomEvent('nista:counts-changed'));
+      return res.ok
+        ? {
+            ok: true,
+            count: res.count,
+            message: `Saved ${res.count} items from "${highlight.title}" to ${res.folderName}/Highlights/@${safeUser}/`,
+          }
+        : { ok: false, count: 0, message: res.error || 'Highlight download failed.' };
+    }
+  }
   const zipName = `${safeUser}_${safeTitle}_${formatShortDate(Date.now())}.zip`;
   const res = (await safeSendBg({
     type: 'NISTA_DOWNLOAD_BATCH',
     items,
-    category: safeUser,
+    category: asZip ? buildStructuredPath('Highlights', username) : undefined,
     reason: `Highlight: ${highlight.title}`,
     username,
     asZip,
@@ -1228,7 +1584,7 @@ export async function fetchProfileFeedItems(
         out.push({
           url: vidUrl,
           kind: 'video',
-          subfolder: 'Reels',
+          subfolder: buildStructuredPath('Reels', username),
           filename: `${safeUser}_${nodeDateTag(node)}_${nodeId(node)}.mp4`,
         });
         if (out.length >= maxItems) break;
@@ -1274,14 +1630,20 @@ export async function fetchProfileFeedItems(
             out.push({
               url: vidUrl,
               kind: 'video',
-              subfolder: subItems.length > 1 ? `Posts/${dateTag}_${id}` : node.product_type === 'clips' ? 'Reels' : 'Videos',
+              subfolder: subItems.length > 1
+                ? buildStructuredPath('Posts', username, `Carousels/${dateTag}_${id}`)
+                : node.product_type === 'clips'
+                  ? buildStructuredPath('Reels', username)
+                  : buildStructuredPath('Videos', username),
               filename: `${safeUser}_${dateTag}_${id}${suffix}.mp4`,
             });
           } else if (imgUrl && (!vidUrl || filter === 'photos')) {
             out.push({
               url: imgUrl,
               kind: 'image',
-              subfolder: subItems.length > 1 ? `Posts/${dateTag}_${id}` : 'Photos',
+              subfolder: subItems.length > 1
+                ? buildStructuredPath('Posts', username, `Carousels/${dateTag}_${id}`)
+                : buildStructuredPath('Posts', username, 'Single'),
               filename: `${safeUser}_${dateTag}_${id}${suffix}.${guessExtension(imgUrl, 'image')}`,
             });
           }
@@ -1311,6 +1673,7 @@ export async function runProfileDownload(
   downloadSettings: DownloadSettings,
   onProgress?: (p: ProgressUpdate) => void,
   signal?: AbortSignal,
+  dirHandle?: FileSystemDirectoryHandle | null,
 ): Promise<ProfileDownloadResult> {
   const safeUser = sanitizeFilename(info.username);
 
@@ -1322,8 +1685,8 @@ export async function runProfileDownload(
       type: 'NISTA_DOWNLOAD_SINGLE',
       payload: {
         url: info.hdProfilePicUrl,
-        filename: `${safeUser}_avatar.${guessExtension(info.hdProfilePicUrl, 'image')}`,
-        category: safeUser,
+        filename: `${safeUser}_avatar_hd.${guessExtension(info.hdProfilePicUrl, 'image')}`,
+        category: buildStructuredPath('Profiles', info.username),
         reason: 'Profile Picture',
         mediaType: 'image',
         username: info.username,
@@ -1389,8 +1752,8 @@ export async function runProfileDownload(
       items.push({
         url: info.hdProfilePicUrl,
         kind: 'image',
-        subfolder: 'Avatar',
-        filename: `${safeUser}_avatar.${guessExtension(info.hdProfilePicUrl, 'image')}`,
+        subfolder: buildStructuredPath('Profiles', info.username),
+        filename: `${safeUser}_avatar_hd.${guessExtension(info.hdProfilePicUrl, 'image')}`,
       });
     }
     onProgress?.({ stage: 'Fetching active stories…', collected: items.length });
@@ -1408,6 +1771,35 @@ export async function runProfileDownload(
     if (!items.length) return { ok: false, count: 0, message: `No downloadable media found for @${info.username}.` };
   }
 
+  if (!asZip && items.length > 1) {
+    let targetDir = dirHandle ?? null;
+    if (!targetDir) {
+      const acquired = await acquireBulkDownloadDirectory();
+      if (acquired.status === 'cancelled') {
+        return { ok: false, count: 0, message: 'Download cancelled.' };
+      }
+      if (acquired.status === 'granted') targetDir = acquired.handle;
+    }
+    if (targetDir) {
+      const res = await saveBatchToDirectoryHandle(targetDir, items, {
+        rootFolder: undefined,
+        reason: `Profile ${action}`,
+        username: info.username,
+        signal,
+        onProgress: (done, total) =>
+          onProgress?.({ stage: `Saving ${done}/${total} to ${targetDir!.name}…`, collected: done }),
+      });
+      window.dispatchEvent(new CustomEvent('nista:counts-changed'));
+      return res.ok
+        ? {
+            ok: true,
+            count: res.count,
+            message: `Saved ${res.count} items to ${res.folderName}/`,
+          }
+        : { ok: false, count: 0, message: res.error || 'Download failed.' };
+    }
+  }
+
   onProgress?.({
     stage: asZip ? `Zipping ${items.length} files…` : `Saving ${items.length} files…`,
     collected: items.length,
@@ -1415,7 +1807,7 @@ export async function runProfileDownload(
   const batchRes = (await safeSendBg({
     type: 'NISTA_DOWNLOAD_BATCH',
     items,
-    category: safeUser,
+    category: asZip ? buildStructuredPath('Profiles', info.username) : undefined,
     reason: `Profile ${action}`,
     username: info.username,
     asZip,
@@ -1441,124 +1833,48 @@ export async function maybeAutoSavePassiveStory(
   settings: DownloadSettings,
 ): Promise<boolean> {
   if (!settings.autoSaveStories || !meta.isStory || !meta.username) return false;
-  const user = meta.username.toLowerCase();
-  if (!settings.autoSaveStoryUsers.includes(user)) return false;
+  const user = meta.username.replace(/^@+/, '').trim().toLowerCase();
+  const tracked = getTrackedUsersForAccount(settings, getActiveIgUserIdFromCookie());
+  if (!tracked.includes(user)) return false;
   const storyId = String(meta.key).split('_')[0] || meta.key;
-  if (await isStoryAutoSaved(storyId)) return false;
 
-  const preferPhoto = settings.preferPhotoForMusicStories && meta.hasAudio;
-  const url = preferPhoto ? meta.imageUrl || meta.videoUrl : meta.videoUrl || meta.imageUrl;
+  const url = meta.videoUrl || meta.imageUrl;
   if (!url) return false;
-  const mediaType: 'image' | 'video' = url === meta.videoUrl ? 'video' : 'image';
-  const dateTag = meta.takenAt ? formatShortDate(meta.takenAt) : formatShortDate(Date.now());
-  const safeUser = sanitizeFilename(user);
+  const mediaType: 'image' | 'video' = meta.videoUrl ? 'video' : 'image';
 
+  // Route strictly through the single canonical background auto-save engine (zero split-brain DB!)
   const res = (await safeSendBg({
-    type: 'NISTA_DOWNLOAD_SINGLE',
-    payload: {
-      url,
-      filename: `${safeUser}_${dateTag}_story_${storyId}.${guessExtension(url, mediaType)}`,
-      category: `AutoStories/${safeUser}`,
-      reason: 'Auto-saved story',
-      mediaType,
-      username: user,
-    },
-  } satisfies BgMessage)) as { ok: boolean };
-
-  if (res?.ok) {
-    await markStoryAutoSaved({ storyId, username: user, mediaType, savedAt: Date.now() });
-    window.dispatchEvent(new CustomEvent('nista:counts-changed'));
-    return true;
-  }
-  return false;
+    type: 'NISTA_AUTOSAVE_PASSIVE_STORY',
+    storyId,
+    username: user,
+    url,
+    mediaType,
+    takenAt: meta.takenAt,
+  } satisfies BgMessage)) as { ok: boolean; started?: boolean };
+  return Boolean(res?.ok && res.started);
 }
 
 export async function checkAutoSaveStoriesForUsers(
   settings: DownloadSettings,
   options?: { force?: boolean; onUpdateLastChecked?: (nextMap: Record<string, number>) => void },
-): Promise<{ saved: number; checked: number }> {
-  if (!settings.autoSaveStories || !settings.autoSaveStoryUsers.length) {
-    return { saved: 0, checked: 0 };
+): Promise<{ saved: number; checked: number; failed?: number }> {
+  const activeUsers = getTrackedUsersForAccount(settings, getActiveIgUserIdFromCookie());
+  if (!settings.autoSaveStories || !activeUsers.length) {
+    return { saved: 0, checked: 0, failed: 0 };
   }
-
-  const now = Date.now();
-  const nextChecked = { ...(settings.autoSaveLastChecked || {}) };
-  let saved = 0;
-  let checked = 0;
-
-  for (const rawUser of settings.autoSaveStoryUsers) {
-    const user = rawUser.toLowerCase().trim();
-    if (!user) continue;
-    const last = nextChecked[user] || 0;
-    if (!options?.force && now - last < AUTO_CHECK_COOLDOWN_MS) continue;
-
-    checked += 1;
-    nextChecked[user] = now;
-    try {
-      const info = await resolveProfileInfo(user);
-      if (!info.userId) continue;
-      if (info.isPrivate && !info.followedByViewer) continue;
-      const stories = await fetchProfileStories(info.userId, info.username, settings.preferPhotoForMusicStories);
-      const pending: Array<BatchDownloadItem & { storyId: string }> = [];
-      for (const s of stories) {
-        if (!(await isStoryAutoSaved(s.storyId))) {
-          pending.push(s);
-        }
-      }
-
-      if (pending.length === 1) {
-        const s = pending[0]!;
-        const res = (await safeSendBg({
-          type: 'NISTA_DOWNLOAD_SINGLE',
-          payload: {
-            url: s.url,
-            filename: s.filename,
-            category: `AutoStories/${sanitizeFilename(info.username)}`,
-            reason: 'Auto-saved story',
-            mediaType: s.kind === 'video' ? 'video' : 'image',
-            username: info.username,
-          },
-        } satisfies BgMessage)) as { ok: boolean };
-        if (res?.ok) {
-          await markStoryAutoSaved({
-            storyId: s.storyId,
-            username: info.username,
-            mediaType: s.kind === 'video' ? 'video' : 'image',
-            savedAt: Date.now(),
-          });
-          saved += 1;
-        }
-      } else if (pending.length > 1) {
-        const batchRes = (await safeSendBg({
-          type: 'NISTA_DOWNLOAD_BATCH',
-          items: pending.map(({ storyId: _sid, ...rest }) => rest),
-          category: `AutoStories/${sanitizeFilename(info.username)}`,
-          reason: 'Auto-saved stories',
-          username: info.username,
-          asZip: settings.bundleCarouselAsZip,
-          zipName: `${sanitizeFilename(info.username)}_stories_${formatShortDate(Date.now())}.zip`,
-        } satisfies BgMessage)) as { ok: boolean; count?: number };
-        if (batchRes?.ok) {
-          for (const s of pending) {
-            await markStoryAutoSaved({
-              storyId: s.storyId,
-              username: info.username,
-              mediaType: s.kind === 'video' ? 'video' : 'image',
-              savedAt: Date.now(),
-            });
-          }
-          saved += batchRes.count ?? pending.length;
-        }
-      }
-      await sleep(1100);
-    } catch {
-      // skip failing account quietly during background auto-check
-    }
+  const usernames = activeUsers;
+  const res = (await safeSendBg({
+    type: 'NISTA_AUTOSAVE_CHECK_NOW',
+    usernames,
+    force: Boolean(options?.force),
+  } satisfies BgMessage)) as { ok: boolean; saved?: number; checked?: number; failed?: number };
+  if (res?.saved && res.saved > 0) {
+    window.dispatchEvent(new CustomEvent('nista:counts-changed'));
   }
-
-  if (checked > 0) {
-    options?.onUpdateLastChecked?.(nextChecked);
-    if (saved > 0) window.dispatchEvent(new CustomEvent('nista:counts-changed'));
-  }
-  return { saved, checked };
+  window.dispatchEvent(new CustomEvent('nista:autosave-updated'));
+  return {
+    saved: res?.saved ?? 0,
+    checked: res?.checked ?? 0,
+    failed: res?.failed ?? 0,
+  };
 }
