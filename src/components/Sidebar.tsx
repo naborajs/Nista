@@ -1,45 +1,56 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Archive,
-  Bell,
+  Bookmark,
+  Check,
   ChevronDown,
   ChevronLeft,
   Compass,
+  Download,
   Eye,
-  EyeOff,
   Film,
   Ghost,
   Heart,
   History,
   Home,
+  LogOut,
+  Menu,
   MessageCircle,
   MessageSquarePlus,
   Moon,
-  Plus,
+  Pencil,
   PlusSquare,
   Search,
   Settings,
   Sun,
   Trash2,
   User,
+  UserCog,
+  UserPlus,
 } from 'lucide-react';
-import { countActiveFeatures, PROFILE_COLORS } from '../shared/constants';
+import { countActiveFeatures } from '../shared/constants';
 import type { NistaSettings, NistaTheme, ProfileSummary } from '../shared/types';
 import type { SettingsPatch } from '../storage/settings';
+import { HamburgerMenu } from './HamburgerMenu';
 import type { VaultTab } from './VaultDrawer';
 
 interface Props {
   settings: NistaSettings;
   profiles: ProfileSummary[];
   activeHint: { username?: string; avatarUrl?: string; fullName?: string };
+  pinnedCount: number;
+  downloadCount: number;
   deletedCount: number;
   reelCount: number;
   onUpdate: (patch: SettingsPatch) => void;
   onOpenVault: (tab: VaultTab) => void;
   onOpenStoryStudio: () => void;
+  onOpenDiagnostics: () => void;
   onOpenSettings: () => void;
-  onSaveCurrentProfile: (label: string, color: string) => void;
   onSwitchProfile: (id: string) => void;
+  onAddAccount: () => void;
+  onLogout: () => void;
+  onUpdateProfileLabel: (id: string, label: string) => void;
   onDeleteProfile: (id: string) => void;
   onNavigate: (path: string) => void;
 }
@@ -51,35 +62,128 @@ const THEME_LABEL: Record<NistaTheme, string> = {
   'cream-white': 'Cream White',
 };
 
+function triggerIgSidebarControl(label: 'Search' | 'Notifications', fallbackPath?: string): void {
+  const candidates = Array.from(
+    document.querySelectorAll(
+      `svg[aria-label="${label}"], a[aria-label="${label}"], [role="button"][aria-label="${label}"]`,
+    ),
+  );
+  for (const node of candidates) {
+    if (node.closest('#nista-shadow-root-host')) continue;
+    const target = (node.closest('a, button, div[role="button"]') || node) as HTMLElement | null;
+    if (target) {
+      target.click();
+      return;
+    }
+  }
+  if (label === 'Notifications') {
+    const link = document.querySelector('a[href^="/notifications"]') as HTMLAnchorElement | null;
+    if (link) {
+      link.click();
+      return;
+    }
+  }
+  if (fallbackPath) {
+    window.location.href = `https://www.instagram.com${fallbackPath}`;
+  }
+}
+
+function findIgProfileNavLink(): HTMLAnchorElement | null {
+  const navLinks = Array.from(
+    document.querySelectorAll('nav a[href^="/"], [data-nista-ig-sidebar="1"] a[href^="/"]'),
+  );
+  const reserved = /^(explore|reels|reel|direct|stories|accounts|p|tv|notifications|your_activity|archive|saved|live)$/i;
+  for (const node of navLinks) {
+    if (!(node instanceof HTMLAnchorElement)) continue;
+    if (
+      node.closest(
+        '#nista-shadow-root-host, main, div[role="main"], article, section, [role="dialog"], [role="menu"]',
+      )
+    ) {
+      continue;
+    }
+    const href = node.getAttribute('href') || '';
+    const m = href.match(/^\/([A-Za-z0-9._]+)\/?$/);
+    if (!m?.[1] || reserved.test(m[1])) continue;
+    const hasAvatar = Boolean(node.querySelector('img[alt*="profile picture" i]'));
+    const text = node.textContent?.trim().toLowerCase() || '';
+    if (hasAvatar || text === 'profile') {
+      return node;
+    }
+  }
+  return null;
+}
+
 export const Sidebar: React.FC<Props> = ({
   settings,
   profiles,
   activeHint,
+  pinnedCount,
+  downloadCount,
   deletedCount,
   reelCount,
   onUpdate,
   onOpenVault,
   onOpenStoryStudio,
+  onOpenDiagnostics,
   onOpenSettings,
-  onSaveCurrentProfile,
   onSwitchProfile,
+  onAddAccount,
+  onLogout,
+  onUpdateProfileLabel,
   onDeleteProfile,
   onNavigate,
 }) => {
   const [switcherOpen, setSwitcherOpen] = useState(false);
-  const [newLabel, setNewLabel] = useState('');
-  const [newColor, setNewColor] = useState<string>(PROFILE_COLORS[0] ?? '#f4f4f5');
+  const [manageAccounts, setManageAccounts] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingLabel, setEditingLabel] = useState('');
+  const [menuOpen, setMenuOpen] = useState(false);
   const [resizing, setResizing] = useState(false);
+
   const widthRef = useRef(settings.ux.sidebarWidth || 228);
+  const accountBtnRef = useRef<HTMLButtonElement | null>(null);
+  const switcherRef = useRef<HTMLDivElement | null>(null);
+  const hamburgerBtnRef = useRef<HTMLButtonElement | null>(null);
 
   const collapsed = settings.ux.sidebarCollapsed;
-  const sidebarWidth = collapsed ? 60 : Math.min(340, Math.max(188, settings.ux.sidebarWidth || 228));
+  const sidebarWidth = collapsed ? 60 : Math.min(340, Math.max(196, settings.ux.sidebarWidth || 228));
   const theme: NistaTheme = settings.focus.theme || (settings.focus.oledDark ? 'royal-black' : 'royal-dark');
   const activeProfile = profiles.find((p) => p.isActive);
   const displayUser = activeProfile?.meta.username || activeHint.username || 'Account';
   const displayAvatar = activeProfile?.meta.avatarUrl || activeHint.avatarUrl;
+  const profileUsername = activeProfile?.meta.username || activeHint.username;
   const path = location.pathname;
   const featureCounts = countActiveFeatures(settings);
+
+  useEffect(() => {
+    if (!switcherOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSwitcherOpen(false);
+        setManageAccounts(false);
+        setEditingId(null);
+      }
+    };
+    const onPointerDown = (e: PointerEvent) => {
+      const pathNodes = e.composedPath();
+      if (switcherRef.current && pathNodes.includes(switcherRef.current)) return;
+      if (accountBtnRef.current && pathNodes.includes(accountBtnRef.current)) return;
+      setSwitcherOpen(false);
+      setManageAccounts(false);
+      setEditingId(null);
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('pointerdown', onPointerDown, true);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('pointerdown', onPointerDown, true);
+    };
+  }, [switcherOpen]);
+
+  useEffect(() => {
+    document.body.style.removeProperty('padding-left');
+  }, [collapsed, settings.ux.sidebarEnabled, settings.ux.sidebarWidth]);
 
   const cycleTheme = () => {
     const idx = THEME_CYCLE.indexOf(theme);
@@ -94,11 +198,13 @@ export const Sidebar: React.FC<Props> = ({
     setResizing(true);
 
     const onMove = (ev: MouseEvent) => {
-      const next = Math.min(340, Math.max(188, startWidth + (ev.clientX - startX)));
+      const next = Math.min(340, Math.max(196, startWidth + (ev.clientX - startX)));
       widthRef.current = next;
-      const el = document.querySelector('#nista-shadow-root-host')?.shadowRoot?.querySelector('.nista-sidebar') as HTMLElement | null;
+      const el = document
+        .querySelector('#nista-shadow-root-host')
+        ?.shadowRoot?.querySelector('.nista-sidebar') as HTMLElement | null;
       if (el) el.style.width = `${next}px`;
-      document.body.style.paddingLeft = `${next}px`;
+      document.body.style.setProperty('padding-left', `${next}px`, 'important');
     };
 
     const onUp = () => {
@@ -130,9 +236,11 @@ export const Sidebar: React.FC<Props> = ({
         className={`nista-sidebar ${resizing ? 'resizing' : ''}`}
         style={{ width: sidebarWidth }}
       >
-        {!collapsed && <div className="nista-resize-edge" onMouseDown={startResize} title="Drag to resize sidebar" />}
+        {!collapsed && (
+          <div className="nista-resize-edge" onMouseDown={startResize} title="Drag to resize sidebar" />
+        )}
 
-        {/* Top Bar: Logo only when collapsed; Account + Ghost + Theme + Collapse when expanded */}
+        {/* Top Bar: [Account avatar + username v] | [Ghost] | [Theme] | [Hamburger] | [Collapse] */}
         <div className="nista-topbar">
           {collapsed ? (
             <button
@@ -146,17 +254,19 @@ export const Sidebar: React.FC<Props> = ({
           ) : (
             <>
               <button
+                ref={accountBtnRef}
                 type="button"
                 className="nista-account-btn"
-                onClick={() => setSwitcherOpen((o) => !o)}
+                onClick={() => {
+                  setMenuOpen(false);
+                  setSwitcherOpen((o) => !o);
+                }}
                 title="Switch Instagram account"
               >
                 {displayAvatar ? (
                   <img src={displayAvatar} alt={displayUser} className="nista-avatar" />
                 ) : (
-                  <span className="nista-avatar">
-                    {displayUser.slice(0, 1).toUpperCase()}
-                  </span>
+                  <span className="nista-avatar">{displayUser.slice(0, 1).toUpperCase()}</span>
                 )}
                 <span
                   style={{
@@ -193,78 +303,191 @@ export const Sidebar: React.FC<Props> = ({
               </button>
 
               <button
+                ref={hamburgerBtnRef}
+                type="button"
+                className={`nista-icon-pill ${menuOpen ? 'active' : ''}`}
+                onClick={() => {
+                  setSwitcherOpen(false);
+                  setMenuOpen((o) => !o);
+                }}
+                title="Quick Menu"
+                aria-label="Open Nista quick menu"
+              >
+                <Menu size={14} />
+              </button>
+
+              <button
                 type="button"
                 className="nista-icon-pill"
-                onClick={() => onUpdate({ ux: { sidebarCollapsed: true } })}
+                style={{ width: 22 }}
+                onClick={() => {
+                  setSwitcherOpen(false);
+                  setMenuOpen(false);
+                  document.body.style.removeProperty('padding-left');
+                  onUpdate({ ux: { sidebarCollapsed: true } });
+                }}
                 title="Collapse sidebar"
+                aria-label="Collapse sidebar"
               >
-                <ChevronLeft size={14} />
+                <ChevronLeft size={13} />
               </button>
             </>
           )}
         </div>
 
         <div className="nista-scroll">
-          {!collapsed && <div className="nista-section-label">Instagram</div>}
-          <button type="button" className={`nista-nav-item ${path === '/' ? 'active' : ''}`} onClick={() => onNavigate('/')} title="Home">
+          <button
+            type="button"
+            className={`nista-nav-item ${profileUsername && path === `/${profileUsername}/` ? 'active' : ''}`}
+            onClick={() => {
+              if (profileUsername) {
+                onNavigate(`/${profileUsername}/`);
+                return;
+              }
+              const nativeProfileLink = findIgProfileNavLink();
+              if (nativeProfileLink) {
+                nativeProfileLink.click();
+                return;
+              }
+              onNavigate(activeProfile?.meta.username ? `/${activeProfile.meta.username}/` : '/');
+            }}
+            title={profileUsername ? `@${profileUsername}` : 'Profile'}
+          >
+            {displayAvatar ? (
+              <img
+                src={displayAvatar}
+                alt={displayUser}
+                className="nista-avatar"
+                style={{ width: 18, height: 18, fontSize: 10 }}
+              />
+            ) : (
+              <User size={16} />
+            )}
+            {!collapsed && <span>Profile</span>}
+          </button>
+
+          <button
+            type="button"
+            className={`nista-nav-item ${path === '/' ? 'active' : ''}`}
+            onClick={() => onNavigate('/')}
+            title="Home"
+          >
             <Home size={16} /> {!collapsed && <span>Home</span>}
           </button>
-          <button type="button" className={`nista-nav-item ${path.startsWith('/reels') ? 'active' : ''}`} onClick={() => onNavigate('/reels/')} title="Reels">
+
+          <button
+            type="button"
+            className={`nista-nav-item ${path.startsWith('/reels') ? 'active' : ''}`}
+            onClick={() => onNavigate('/reels/')}
+            title="Reels"
+          >
             <Film size={16} />
             {!collapsed && (
               <>
                 <span>Reels</span>
                 {settings.loopGuard.enabled && (
-                  <span className={`nista-badge ${reelCount >= settings.loopGuard.reelThreshold ? 'danger' : ''}`}>
+                  <span
+                    className={`nista-badge ${reelCount >= settings.loopGuard.reelThreshold ? 'danger' : ''}`}
+                  >
                     {reelCount}/{settings.loopGuard.reelThreshold}
                   </span>
                 )}
               </>
             )}
           </button>
-          <button type="button" className={`nista-nav-item ${path.startsWith('/direct') ? 'active' : ''}`} onClick={() => onNavigate('/direct/inbox/')} title="Messages">
+
+          <button
+            type="button"
+            className={`nista-nav-item ${path.startsWith('/direct') ? 'active' : ''}`}
+            onClick={() => onNavigate('/direct/inbox/')}
+            title="Messages"
+          >
             <MessageCircle size={16} /> {!collapsed && <span>Messages</span>}
           </button>
-          <button type="button" className={`nista-nav-item ${path.startsWith('/explore') ? 'active' : ''}`} onClick={() => onNavigate('/explore/')} title="Explore">
+
+          <button
+            type="button"
+            className={`nista-nav-item ${path.startsWith('/explore') ? 'active' : ''}`}
+            onClick={() => onNavigate('/explore/')}
+            title="Explore"
+          >
             <Compass size={16} /> {!collapsed && <span>Explore</span>}
           </button>
+
           <button
             type="button"
             className="nista-nav-item"
-            onClick={() => {
-              const btn = document.querySelector('svg[aria-label="Search"]')?.closest('a, div[role="button"]') as HTMLElement | null;
-              if (btn) btn.click();
-              else onNavigate('/explore/');
-            }}
-            title="Search"
-          >
-            <Search size={16} /> {!collapsed && <span>Search</span>}
-          </button>
-          <button
-            type="button"
-            className="nista-nav-item"
-            onClick={() => {
-              const btn = document.querySelector('svg[aria-label="Notifications"]')?.closest('a, div[role="button"]') as HTMLElement | null;
-              if (btn) btn.click();
-            }}
+            onClick={() => triggerIgSidebarControl('Notifications')}
             title="Notifications"
           >
             <Heart size={16} /> {!collapsed && <span>Notifications</span>}
           </button>
-          {activeHint.username && (
-            <button type="button" className={`nista-nav-item ${path === `/${activeHint.username}/` ? 'active' : ''}`} onClick={() => onNavigate(`/${activeHint.username}/`)} title="Profile">
-              <User size={16} /> {!collapsed && <span>Profile</span>}
-            </button>
-          )}
+
+          <button
+            type="button"
+            className="nista-nav-item"
+            onClick={() => triggerIgSidebarControl('Search', '/explore/')}
+            title="Search"
+          >
+            <Search size={16} /> {!collapsed && <span>Search</span>}
+          </button>
 
           {!collapsed && <div className="nista-section-label">Tools</div>}
-          <button type="button" className="nista-nav-item" onClick={onOpenStoryStudio} title="Publish Story from Browser">
-            <PlusSquare size={16} /> {!collapsed && <span>Publish Story</span>}
+
+          <button
+            type="button"
+            className="nista-nav-item"
+            onClick={onOpenStoryStudio}
+            title="Story Studio"
+          >
+            <PlusSquare size={16} /> {!collapsed && <span>Story</span>}
           </button>
-          <button type="button" className="nista-nav-item" onClick={() => onOpenVault('viewers')} title="Story Viewers Timeline">
+
+          <button
+            type="button"
+            className="nista-nav-item"
+            onClick={() => onOpenVault('pinned')}
+            title="Pinned posts"
+          >
+            <Bookmark size={16} />
+            {!collapsed && (
+              <>
+                <span>Pinned posts</span>
+                {pinnedCount > 0 && <span className="nista-badge">{pinnedCount}</span>}
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            className="nista-nav-item"
+            onClick={() => onOpenVault('downloads')}
+            title="Downloads"
+          >
+            <Download size={16} />
+            {!collapsed && (
+              <>
+                <span>Downloads</span>
+                {downloadCount > 0 && <span className="nista-badge">{downloadCount}</span>}
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            className="nista-nav-item"
+            onClick={() => onOpenVault('viewers')}
+            title="Story Viewers Timeline"
+          >
             <Eye size={16} /> {!collapsed && <span>Story Viewers</span>}
           </button>
-          <button type="button" className="nista-nav-item" onClick={() => onOpenVault('deleted')} title="Deleted DMs Vault">
+
+          <button
+            type="button"
+            className="nista-nav-item"
+            onClick={() => onOpenVault('deleted')}
+            title="Deleted DMs Vault"
+          >
             <Archive size={16} />
             {!collapsed && (
               <>
@@ -273,41 +496,31 @@ export const Sidebar: React.FC<Props> = ({
               </>
             )}
           </button>
-          <button type="button" className="nista-nav-item" onClick={() => onOpenVault('stories')} title="Ghost History">
-            <History size={16} /> {!collapsed && <span>Ghost History</span>}
-          </button>
-          <button type="button" className="nista-nav-item" onClick={() => onOpenVault('replies')} title="Replies & Notes">
-            <MessageSquarePlus size={16} /> {!collapsed && <span>Replies & Notes</span>}
-          </button>
-          <button
-            type="button"
-            className={`nista-nav-item ${settings.focus.panicBlur ? 'active' : ''}`}
-            onClick={() => onUpdate({ focus: { panicBlur: !settings.focus.panicBlur } })}
-            title="Panic Blur (Alt+Shift+B)"
-          >
-            <EyeOff size={16} />
-            {!collapsed && (
-              <>
-                <span>Panic Blur</span>
-                {settings.focus.panicBlur && <span className="nista-badge solid">ON</span>}
-              </>
-            )}
-          </button>
+
           <button
             type="button"
             className="nista-nav-item"
-            onClick={() => onUpdate({ loopGuard: { enabled: !settings.loopGuard.enabled } })}
-            title="Loop Guard"
+            onClick={() => onOpenVault('stories')}
+            title="Ghost History"
           >
-            <Bell size={16} />
-            {!collapsed && (
-              <>
-                <span>Loop Guard</span>
-                <span className="nista-badge">{settings.loopGuard.enabled ? settings.loopGuard.reelThreshold : 'OFF'}</span>
-              </>
-            )}
+            <History size={16} /> {!collapsed && <span>Ghost History</span>}
           </button>
-          <button type="button" className="nista-nav-item" onClick={onOpenSettings} title="Settings">
+
+          <button
+            type="button"
+            className="nista-nav-item"
+            onClick={() => onOpenVault('replies')}
+            title="Replies & Notes"
+          >
+            <MessageSquarePlus size={16} /> {!collapsed && <span>Replies & Notes</span>}
+          </button>
+
+          <button
+            type="button"
+            className="nista-nav-item"
+            onClick={onOpenSettings}
+            title="Settings"
+          >
             <Settings size={16} />
             {!collapsed && (
               <>
@@ -319,12 +532,24 @@ export const Sidebar: React.FC<Props> = ({
         </div>
 
         {!collapsed && (
-          <div className="nista-footer-note" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <div
+            className="nista-footer-note"
+            style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}
+          >
             <span>Nista · {THEME_LABEL[theme]}</span>
             <button
               type="button"
-              style={{ background: 'none', border: 'none', color: 'var(--n-muted)', fontSize: 10, cursor: 'pointer' }}
-              onClick={() => onUpdate({ ux: { sidebarEnabled: false } })}
+              style={{
+                background: 'none',
+                border: 'none',
+                color: 'var(--n-muted)',
+                fontSize: 10,
+                cursor: 'pointer',
+              }}
+              onClick={() => {
+                document.body.style.removeProperty('padding-left');
+                onUpdate({ ux: { sidebarEnabled: false } });
+              }}
             >
               Hide
             </button>
@@ -332,123 +557,216 @@ export const Sidebar: React.FC<Props> = ({
         )}
       </aside>
 
-      {/* Clean Minimal Account Switcher */}
+      {/* Account Switcher Dropdown */}
       {switcherOpen && !collapsed && (
-        <div className="nista-popover" style={{ top: 52, left: 10, width: 266 }}>
-          <div style={{ fontWeight: 700, fontSize: 12, marginBottom: 2 }}>Accounts</div>
-          <div className="nista-muted" style={{ marginBottom: 10 }}>
-            Saved locally · switching reloads Instagram
+        <div
+          ref={switcherRef}
+          className="nista-popover nista-hamburger-menu"
+          style={{ top: 52, left: 10, width: 268 }}
+        >
+          <div
+            style={{
+              fontSize: 11,
+              fontWeight: 600,
+              color: 'var(--n-muted)',
+              padding: '4px 9px 6px',
+            }}
+          >
+            Switch account
           </div>
 
-          {profiles.length === 0 ? (
-            <div className="nista-card nista-muted" style={{ textAlign: 'center', padding: 12 }}>
-              No saved accounts yet.
-            </div>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 10 }}>
-              {profiles.map((p) => (
-                <div
-                  key={p.meta.id}
-                  className="nista-card"
-                  style={{
-                    marginBottom: 0,
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 8,
-                    borderColor: p.isActive ? 'var(--n-text)' : undefined,
-                  }}
-                >
-                  <button
-                    type="button"
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 8,
-                      background: 'none',
-                      border: 'none',
-                      padding: 0,
-                      cursor: p.isActive ? 'default' : 'pointer',
-                      flex: 1,
-                      minWidth: 0,
-                      textAlign: 'left',
-                    }}
-                    onClick={() => {
-                      if (!p.isActive) {
-                        onSwitchProfile(p.meta.id);
-                        setSwitcherOpen(false);
-                      }
-                    }}
-                  >
-                    {p.meta.avatarUrl ? (
-                      <img src={p.meta.avatarUrl} alt={p.meta.username} className="nista-avatar" />
-                    ) : (
-                      <span className="nista-avatar">{p.meta.username.slice(0, 1).toUpperCase()}</span>
-                    )}
-                    <div style={{ minWidth: 0 }}>
-                      <div style={{ fontWeight: 600, fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        @{p.meta.username}
-                      </div>
-                      <div className="nista-muted">
-                        {p.meta.label} {p.isActive ? '· Active' : ''}
-                      </div>
-                    </div>
-                  </button>
-                  <button
-                    type="button"
-                    className="nista-icon-pill"
-                    style={{ width: 26, height: 26 }}
-                    onClick={() => onDeleteProfile(p.meta.id)}
-                    title="Remove account"
-                  >
-                    <Trash2 size={12} />
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-
-          <div style={{ borderTop: '1px solid var(--n-border)', paddingTop: 10 }}>
-            <input
-              className="nista-input"
-              placeholder="Label (Main, Gaming, Work...)"
-              value={newLabel}
-              onChange={(e) => setNewLabel(e.target.value)}
-              style={{ marginBottom: 8 }}
-            />
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <div style={{ display: 'flex', gap: 5 }}>
-                {PROFILE_COLORS.map((c) => (
-                  <button
-                    key={c}
-                    type="button"
-                    onClick={() => setNewColor(c)}
-                    style={{
-                      width: 14,
-                      height: 14,
-                      borderRadius: 999,
-                      background: c,
-                      border: newColor === c ? '2px solid var(--n-text)' : '1px solid var(--n-border-strong)',
-                      cursor: 'pointer',
-                      padding: 0,
-                    }}
-                  />
-                ))}
+          <div className="nista-menu-group">
+            {profiles.length === 0 ? (
+              <div className="nista-muted" style={{ padding: '8px 9px' }}>
+                {activeHint.username
+                  ? `Capturing @${activeHint.username}...`
+                  : 'Log into Instagram to capture your account automatically.'}
               </div>
-              <button
-                type="button"
-                className="nista-btn primary"
-                style={{ padding: '5px 10px' }}
-                onClick={() => {
-                  onSaveCurrentProfile(newLabel.trim() || 'Main', newColor);
-                  setNewLabel('');
-                }}
-              >
-                <Plus size={13} /> Save Account
-              </button>
-            </div>
+            ) : (
+              profiles.map((p) => {
+                const isEditing = editingId === p.meta.id;
+                return (
+                  <div
+                    key={p.meta.id}
+                    className={`nista-account-row ${p.isActive ? 'active' : ''}`}
+                    style={{ justifyContent: 'space-between' }}
+                  >
+                    <button
+                      type="button"
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 9,
+                        background: 'none',
+                        border: 'none',
+                        padding: 0,
+                        flex: 1,
+                        minWidth: 0,
+                        textAlign: 'left',
+                        cursor: p.isActive || manageAccounts ? 'default' : 'pointer',
+                      }}
+                      onClick={() => {
+                        if (manageAccounts || p.isActive) return;
+                        setSwitcherOpen(false);
+                        onSwitchProfile(p.meta.id);
+                      }}
+                    >
+                      {p.meta.avatarUrl ? (
+                        <img
+                          src={p.meta.avatarUrl}
+                          alt={p.meta.username}
+                          className="nista-avatar"
+                        />
+                      ) : (
+                        <span className="nista-avatar">
+                          {p.meta.username.slice(0, 1).toUpperCase()}
+                        </span>
+                      )}
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        {isEditing ? (
+                          <input
+                            className="nista-input"
+                            style={{ padding: '3px 6px', fontSize: 11.5 }}
+                            value={editingLabel}
+                            autoFocus
+                            onChange={(e) => setEditingLabel(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                onUpdateProfileLabel(p.meta.id, editingLabel.trim() || p.meta.username);
+                                setEditingId(null);
+                              } else if (e.key === 'Escape') {
+                                setEditingId(null);
+                              }
+                            }}
+                          />
+                        ) : (
+                          <>
+                            <div
+                              style={{
+                                fontWeight: p.isActive ? 600 : 500,
+                                fontSize: 12.5,
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                              }}
+                            >
+                              {p.meta.username}
+                            </div>
+                            {p.meta.label &&
+                              p.meta.label !== p.meta.username &&
+                              p.meta.label !== `@${p.meta.username}` && (
+                                <div className="nista-muted">{p.meta.label}</div>
+                              )}
+                          </>
+                        )}
+                      </div>
+                    </button>
+
+                    {manageAccounts ? (
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                        <button
+                          type="button"
+                          className="nista-icon-pill"
+                          style={{ width: 24, height: 24 }}
+                          title={isEditing ? 'Save label' : 'Rename label'}
+                          onClick={() => {
+                            if (isEditing) {
+                              onUpdateProfileLabel(
+                                p.meta.id,
+                                editingLabel.trim() || p.meta.username,
+                              );
+                              setEditingId(null);
+                            } else {
+                              setEditingId(p.meta.id);
+                              setEditingLabel(p.meta.label || p.meta.username);
+                            }
+                          }}
+                        >
+                          {isEditing ? <Check size={12} /> : <Pencil size={11} />}
+                        </button>
+                        <button
+                          type="button"
+                          className="nista-icon-pill"
+                          style={{ width: 24, height: 24, color: 'var(--n-danger)' }}
+                          title="Remove saved account"
+                          onClick={() => onDeleteProfile(p.meta.id)}
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
+                    ) : (
+                      p.isActive && <Check size={15} style={{ flexShrink: 0 }} />
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          <div className="nista-menu-divider" />
+
+          <div className="nista-menu-group">
+            <button
+              type="button"
+              className="nista-menu-link"
+              onClick={() => {
+                setSwitcherOpen(false);
+                setManageAccounts(false);
+                onAddAccount();
+              }}
+            >
+              <span className="nista-menu-item-left">
+                <UserPlus size={15} />
+                <span>Add account</span>
+              </span>
+            </button>
+
+            <button
+              type="button"
+              className="nista-menu-link"
+              onClick={() => {
+                setEditingId(null);
+                setManageAccounts((m) => !m);
+              }}
+            >
+              <span className="nista-menu-item-left">
+                <UserCog size={15} />
+                <span>{manageAccounts ? 'Done managing' : 'Manage accounts'}</span>
+              </span>
+            </button>
+
+            <button
+              type="button"
+              className="nista-menu-link"
+              onClick={() => {
+                setSwitcherOpen(false);
+                setManageAccounts(false);
+                onLogout();
+              }}
+            >
+              <span className="nista-menu-item-left">
+                <LogOut size={15} />
+                <span>Log out</span>
+              </span>
+            </button>
           </div>
         </div>
+      )}
+
+      {/* Top-Bar Hamburger Quick-Toggle Popover */}
+      {menuOpen && !collapsed && (
+        <HamburgerMenu
+          anchorRef={hamburgerBtnRef}
+          settings={settings}
+          pinnedCount={pinnedCount}
+          downloadCount={downloadCount}
+          deletedCount={deletedCount}
+          onUpdate={onUpdate}
+          onOpenVault={onOpenVault}
+          onOpenDiagnostics={onOpenDiagnostics}
+          onOpenSettings={onOpenSettings}
+          onClose={() => setMenuOpen(false)}
+        />
       )}
     </>
   );
