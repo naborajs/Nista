@@ -57,6 +57,8 @@ export interface VaultSettings {
   maxMediaCacheMb: number;
   keepStoryGhostHistory: boolean;
   trackOwnStoryViewers: boolean;
+  showInlineViewerTimes: boolean;
+  trackLikeChanges: boolean;
 }
 
 export interface UxSettings {
@@ -148,6 +150,8 @@ export interface StoryViewerRecord {
   fullName?: string;
   avatarUrl?: string;
   liked: boolean;
+  likedAt?: number;
+  unlikedAt?: number;
   firstDetectedAt: number;
   lastDetectedAt: number;
   viewOrder?: number;
