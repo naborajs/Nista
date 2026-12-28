@@ -9,6 +9,7 @@ import {
   X,
 } from 'lucide-react';
 import { countActiveFeatures } from '../shared/constants';
+import { checkAutoSaveStoriesForUsers } from '../features/profile-downloader';
 import type { NistaSettings, NistaTheme } from '../shared/types';
 import type { SettingsPatch } from '../storage/settings';
 
@@ -56,6 +57,9 @@ export const SettingsPanel: React.FC<Props> = ({
 }) => {
   const [folder, setFolder] = useState<FolderKey>('ghost');
   const [newCategory, setNewCategory] = useState('');
+  const [newAutoUser, setNewAutoUser] = useState('');
+  const [checkingStories, setCheckingStories] = useState(false);
+  const [autoStoryStatus, setAutoStoryStatus] = useState<string | null>(null);
   const counts = countActiveFeatures(settings);
 
   const folders: Array<{ id: FolderKey; label: string; icon: React.ReactNode }> = [
@@ -313,6 +317,87 @@ export const SettingsPanel: React.FC<Props> = ({
                     Add
                   </button>
                 </div>
+
+                <div className="nista-section-label" style={{ paddingLeft: 0, marginTop: 14 }}>
+                  Auto-Save Stories
+                </div>
+                <ToggleRow
+                  title="Save Stories Automatically"
+                  desc="Automatically saves new unseen stories for tracked accounts to Nista/AutoStories/ (checks gently every 30 min)."
+                  value={settings.downloads.autoSaveStories}
+                  onChange={(v) => onUpdate({ downloads: { autoSaveStories: v } })}
+                />
+                <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
+                  <input
+                    className="nista-input"
+                    placeholder="Add @username to auto-save stories..."
+                    value={newAutoUser}
+                    onChange={(e) => setNewAutoUser(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="nista-btn"
+                    onClick={() => {
+                      const clean = newAutoUser.replace(/^@/, '').trim().toLowerCase();
+                      if (!clean || settings.downloads.autoSaveStoryUsers.includes(clean)) return;
+                      onUpdate({
+                        downloads: {
+                          autoSaveStoryUsers: [...settings.downloads.autoSaveStoryUsers, clean],
+                        },
+                      });
+                      setNewAutoUser('');
+                    }}
+                  >
+                    Track
+                  </button>
+                  <button
+                    type="button"
+                    className="nista-btn primary"
+                    disabled={checkingStories || settings.downloads.autoSaveStoryUsers.length === 0}
+                    onClick={async () => {
+                      setCheckingStories(true);
+                      setAutoStoryStatus('Checking tracked accounts…');
+                      const res = await checkAutoSaveStoriesForUsers(settings.downloads, {
+                        force: true,
+                        onUpdateLastChecked: (nextMap) => {
+                          onUpdate({ downloads: { autoSaveLastChecked: nextMap } });
+                        },
+                      });
+                      setCheckingStories(false);
+                      setAutoStoryStatus(
+                        `Checked ${res.checked} account${res.checked === 1 ? '' : 's'} · saved ${res.saved} new stor${res.saved === 1 ? 'y' : 'ies'}.`,
+                      );
+                    }}
+                  >
+                    {checkingStories ? 'Checking…' : 'Check Now'}
+                  </button>
+                </div>
+                {autoStoryStatus && (
+                  <div className="nista-muted" style={{ marginTop: 6 }}>{autoStoryStatus}</div>
+                )}
+                {settings.downloads.autoSaveStoryUsers.length > 0 && (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 10 }}>
+                    {settings.downloads.autoSaveStoryUsers.map((u) => (
+                      <span key={u} className="nista-badge" style={{ display: 'inline-flex', alignItems: 'center', gap: 5, padding: '4px 8px' }}>
+                        @{u}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdate({
+                              downloads: {
+                                autoSaveStoryUsers: settings.downloads.autoSaveStoryUsers.filter((x) => x !== u),
+                              },
+                            })
+                          }
+                          style={{ background: 'none', border: 'none', color: 'inherit', cursor: 'pointer', padding: 0, fontWeight: 700 }}
+                          aria-label={`Remove @${u}`}
+                        >
+                          ×
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
               </>
             )}
 
@@ -400,12 +485,14 @@ export const SettingsPanel: React.FC<Props> = ({
                   value={settings.ux.copyToolsEnabled}
                   onChange={(v) => onUpdate({ ux: { copyToolsEnabled: v } })}
                 />
-                <ToggleRow
-                  title="Profile Picture Zoom"
-                  desc="Click profile header avatar to zoom & download HD."
-                  value={settings.ux.profileZoomEnabled}
-                  onChange={(v) => onUpdate({ ux: { profileZoomEnabled: v } })}
-                />
+                <div className="nista-row">
+                  <div>
+                    <div style={{ fontWeight: 600, fontSize: 13 }}>Profile Avatar & Downloads</div>
+                    <div className="nista-muted">
+                      Clicking a profile picture opens their Story natively. Use the download button beside any username for HD avatar, stories, highlights, photos, reels, or ZIP.
+                    </div>
+                  </div>
+                </div>
                 <ToggleRow
                   title="Remember Reels Volume"
                   desc="Prevents Instagram from blasting audio back to 100%."
