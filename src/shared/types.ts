@@ -74,6 +74,7 @@ export interface UxSettings {
   reelsPlaybackRate: number;
   showInstagramSidebar: boolean;
   videoControlsEnabled: boolean;
+  loopStories: boolean;
 }
 
 export interface NistaSettings {
