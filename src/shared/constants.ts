@@ -53,6 +53,7 @@ export const DEFAULT_SETTINGS: NistaSettings = {
     panicBlur: false,
     panicBlurChats: true,
     blurDensity: 10,
+    autoBlurOnScreenShare: true,
     autoBlurOnScreenshot: true,
     autoBlurOnIdleLock: true,
   },
@@ -61,9 +62,10 @@ export const DEFAULT_SETTINGS: NistaSettings = {
     categories: DEFAULT_DOWNLOAD_CATEGORIES,
     bundleCarouselAsZip: true,
     promptCategoryOnClick: false,
-    preferPhotoForMusicStories: true,
+    preferPhotoForMusicStories: false,
     autoSaveStories: true,
     autoSaveStoryUsers: [],
+    autoSaveStoryUsersByAccount: {},
     autoSaveLastChecked: {},
   },
   vault: {
@@ -137,7 +139,14 @@ export function mergeSettings(
     ghost: { ...base.ghost, ...(patch.ghost ?? {}) },
     loopGuard: { ...base.loopGuard, ...(patch.loopGuard ?? {}) },
     focus: nextFocus,
-    downloads: { ...base.downloads, ...(patch.downloads ?? {}) },
+    downloads: {
+      ...base.downloads,
+      ...(patch.downloads ?? {}),
+      autoSaveStoryUsersByAccount: {
+        ...(base.downloads.autoSaveStoryUsersByAccount ?? {}),
+        ...(patch.downloads?.autoSaveStoryUsersByAccount ?? {}),
+      },
+    },
     vault: { ...base.vault, ...(patch.vault ?? {}) },
     ux: { ...base.ux, ...(patch.ux ?? {}) },
   };
