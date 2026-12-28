@@ -1,4 +1,5 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
+import type { VaultBackupPayload, VaultStorageStats } from '../shared/vault-utils';
 import type {
   AutoSavedStoryRecord,
   ContactNote,
@@ -470,6 +471,14 @@ export async function clearDownloadLog(): Promise<void> {
   await db.clear('download_log');
 }
 
+export async function deleteDownloadLogByIds(ids: string[]): Promise<void> {
+  if (!ids.length) return;
+  const db = await getDb();
+  const tx = db.transaction('download_log', 'readwrite');
+  for (const id of ids) await tx.store.delete(id);
+  await tx.done;
+}
+
 export async function getDownloadCount(): Promise<number> {
   const db = await getDb();
   return db.count('download_log');
@@ -624,4 +633,136 @@ export async function exportAllVaultData(): Promise<Record<string, unknown>> {
     quickReplies: await db.getAll('quick_replies'),
     contactNotes: await db.getAll('contact_notes'),
   };
+}
+
+export async function deleteMessagesByIds(ids: string[]): Promise<void> {
+  if (!ids.length) return;
+  const db = await getDb();
+  const tx = db.transaction(['messages', 'media_blobs'], 'readwrite');
+  for (const id of ids) {
+    await tx.objectStore('messages').delete(id);
+    await tx.objectStore('media_blobs').delete(id);
+  }
+  await tx.done;
+}
+
+export async function deleteStoryViewersByKeys(keys: string[]): Promise<void> {
+  if (!keys.length) return;
+  const db = await getDb();
+  const tx = db.transaction('story_viewers', 'readwrite');
+  for (const k of keys) await tx.store.delete(k);
+  await tx.done;
+}
+
+export async function deleteStoryHistoryByIds(ids: string[]): Promise<void> {
+  if (!ids.length) return;
+  const db = await getDb();
+  const tx = db.transaction('story_history', 'readwrite');
+  for (const id of ids) await tx.store.delete(id);
+  await tx.done;
+}
+
+export async function clearMediaBlobCache(): Promise<void> {
+  const db = await getDb();
+  await db.clear('media_blobs');
+}
+
+export async function getVaultStorageStats(): Promise<VaultStorageStats> {
+  const db = await getDb();
+  const [
+    messages,
+    blobs,
+    storyHistoryCount,
+    storyViewerCount,
+    pinnedCount,
+    downloadLogCount,
+    autoSavedCount,
+    scheduledStoriesCount,
+    scheduledDmsCount,
+    quickRepliesCount,
+    contactNotesCount,
+  ] = await Promise.all([
+    db.getAll('messages'),
+    db.getAll('media_blobs'),
+    db.count('story_history'),
+    db.count('story_viewers'),
+    db.count('pinned_items'),
+    db.count('download_log'),
+    db.count('auto_saved_stories'),
+    db.count('scheduled_stories'),
+    db.count('scheduled_dms'),
+    db.count('quick_replies'),
+    db.count('contact_notes'),
+  ]);
+  const deletedMessages = messages.filter((m) => typeof m.deletedAt === 'number' && m.deletedAt > 0).length;
+  const mediaBlobBytes = blobs.reduce((sum, b) => sum + (b.size || 0), 0);
+  return {
+    totalMessages: messages.length,
+    deletedMessages,
+    mediaBlobCount: blobs.length,
+    mediaBlobBytes,
+    storyHistoryCount,
+    storyViewerCount,
+    pinnedCount,
+    downloadLogCount,
+    autoSavedCount,
+    scheduledStoriesCount,
+    scheduledDmsCount,
+    quickRepliesCount,
+    contactNotesCount,
+  };
+}
+
+export async function importVaultData(payload: VaultBackupPayload): Promise<number> {
+  const db = await getDb();
+  let imported = 0;
+  if (payload.messages?.length) {
+    const tx = db.transaction('messages', 'readwrite');
+    for (const m of payload.messages) {
+      await tx.store.put(m);
+      imported += 1;
+    }
+    await tx.done;
+  }
+  if (payload.storyHistory?.length) {
+    const tx = db.transaction('story_history', 'readwrite');
+    for (const s of payload.storyHistory) {
+      await tx.store.put(s);
+      imported += 1;
+    }
+    await tx.done;
+  }
+  if (payload.storyViewers?.length) {
+    const tx = db.transaction('story_viewers', 'readwrite');
+    for (const v of payload.storyViewers) {
+      await tx.store.put(v);
+      imported += 1;
+    }
+    await tx.done;
+  }
+  if (payload.pinnedItems?.length) {
+    const tx = db.transaction('pinned_items', 'readwrite');
+    for (const p of payload.pinnedItems) {
+      await tx.store.put(p);
+      imported += 1;
+    }
+    await tx.done;
+  }
+  if (payload.quickReplies?.length) {
+    const tx = db.transaction('quick_replies', 'readwrite');
+    for (const q of payload.quickReplies) {
+      await tx.store.put(q);
+      imported += 1;
+    }
+    await tx.done;
+  }
+  if (payload.contactNotes?.length) {
+    const tx = db.transaction('contact_notes', 'readwrite');
+    for (const n of payload.contactNotes) {
+      await tx.store.put({ ...n, username: n.username.toLowerCase() });
+      imported += 1;
+    }
+    await tx.done;
+  }
+  return imported;
 }
