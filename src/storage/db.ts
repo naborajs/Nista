@@ -290,23 +290,39 @@ export async function clearStoryHistory(): Promise<void> {
 export async function upsertStoryViewers(
   storyId: string,
   viewers: Omit<StoryViewerRecord, 'key' | 'firstDetectedAt' | 'lastDetectedAt'>[],
-): Promise<number> {
-  if (!viewers.length) return 0;
+): Promise<{ added: number; unliked: number }> {
+  if (!viewers.length) return { added: 0, unliked: 0 };
   const db = await getDb();
   const tx = db.transaction('story_viewers', 'readwrite');
   const now = Date.now();
   let newlyAdded = 0;
+  let unlikedCount = 0;
 
   for (const v of viewers) {
     const key = `${storyId}_${v.viewerId}`;
     const existing = await tx.store.get(key);
     if (existing) {
+      const wasLiked = existing.liked;
+      const isLikedNow = Boolean(v.liked);
+      let likedAt = existing.likedAt;
+      let unlikedAt = existing.unlikedAt;
+
+      if (!wasLiked && isLikedNow) {
+        likedAt = now;
+        unlikedAt = undefined;
+      } else if (wasLiked && !isLikedNow) {
+        unlikedAt = now;
+        unlikedCount += 1;
+      }
+
       await tx.store.put({
         ...existing,
         username: v.username || existing.username,
         fullName: v.fullName || existing.fullName,
         avatarUrl: v.avatarUrl || existing.avatarUrl,
-        liked: v.liked || existing.liked,
+        liked: isLikedNow,
+        likedAt,
+        unlikedAt,
         lastDetectedAt: now,
         viewOrder: v.viewOrder ?? existing.viewOrder,
       });
@@ -319,7 +335,8 @@ export async function upsertStoryViewers(
         username: v.username,
         fullName: v.fullName,
         avatarUrl: v.avatarUrl,
-        liked: v.liked,
+        liked: Boolean(v.liked),
+        likedAt: v.liked ? now : undefined,
         firstDetectedAt: now,
         lastDetectedAt: now,
         viewOrder: v.viewOrder,
@@ -327,7 +344,7 @@ export async function upsertStoryViewers(
     }
   }
   await tx.done;
-  return newlyAdded;
+  return { added: newlyAdded, unliked: unlikedCount };
 }
 
 export async function getAllStoryViewers(limit = 300): Promise<StoryViewerRecord[]> {
