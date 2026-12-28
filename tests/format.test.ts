@@ -90,7 +90,9 @@ describe('Settings defaults & migration (shared/constants.ts)', () => {
     });
     const after = countActiveFeatures(disabledVideo);
 
-    assert.equal(baseline.byFolder.appearance.total, 6);
+    assert.equal(baseline.byFolder.appearance.total, 7);
     assert.equal(after.byFolder.appearance.active, baseline.byFolder.appearance.active - 1);
+    assert.equal(DEFAULT_SETTINGS.ux.loopStories, true);
+    assert.equal(DEFAULT_SETTINGS.downloads.bundleCarouselAsZip, true);
   });
 });
