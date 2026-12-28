@@ -16,14 +16,14 @@ export function formatExactDate(epochMs: number, use24h = false): string {
   }).format(date);
 }
 
-// Ultra-compact date + time without year (e.g. "28 Dec · 15:11" or "28 Dec · 3:11 PM")
+// Ultra-compact numeric date + localized time without month word or year (e.g. "8/27 · 1:24 PM")
 export function formatCompactDate(epochMs: number, use24h = false): string {
   if (!Number.isFinite(epochMs) || epochMs <= 0) return '';
   const date = new Date(epochMs);
   if (Number.isNaN(date.getTime())) return '';
   const dayMonth = new Intl.DateTimeFormat(undefined, {
+    month: 'numeric',
     day: 'numeric',
-    month: 'short',
   }).format(date);
   const time = new Intl.DateTimeFormat(undefined, {
     hour: 'numeric',
