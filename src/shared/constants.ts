@@ -58,6 +58,9 @@ export const DEFAULT_SETTINGS: NistaSettings = {
     bundleCarouselAsZip: false,
     promptCategoryOnClick: false,
     preferPhotoForMusicStories: true,
+    autoSaveStories: true,
+    autoSaveStoryUsers: [],
+    autoSaveLastChecked: {},
   },
   vault: {
     enabled: true,
@@ -160,6 +163,7 @@ export function countActiveFeatures(s: NistaSettings): {
     s.downloads.preferPhotoForMusicStories,
     s.downloads.bundleCarouselAsZip,
     s.downloads.promptCategoryOnClick,
+    s.downloads.autoSaveStories,
   ];
   const vaultFlags = [
     s.vault.enabled,
