@@ -1,27 +1,33 @@
 import React, { useEffect, useState } from 'react';
 import {
   Archive,
+  Bookmark,
   Copy,
   Download,
+  ExternalLink,
   Eye,
+  Film,
   Heart,
   History,
+  Image as ImageIcon,
   MessageSquarePlus,
   Search,
   StickyNote,
   Trash2,
   X,
 } from 'lucide-react';
-import { formatCompactDate, formatExactDate, makeId, timeAgoShort } from '../shared/format';
+import { formatCompactDate, formatExactDate, guessExtension, makeId, sanitizeFilename, timeAgoShort } from '../shared/format';
 import type {
   ContactNote,
   DownloadLogEntry,
+  PinnedItem,
   QuickReplyTemplate,
   StoryHistoryEntry,
   StoryViewerRecord,
   VaultMessage,
 } from '../shared/types';
 import {
+  clearPinnedItems,
   clearStoryHistory,
   clearStoryViewers,
   clearVaultMessages,
@@ -31,13 +37,15 @@ import {
   getAllStoryViewers,
   getContactNotes,
   getDeletedMessages,
+  getPinnedItems,
   getQuickReplies,
   getStoryHistory,
+  removePinnedItem,
   saveContactNote,
   saveQuickReply,
 } from '../storage/db';
 
-export type VaultTab = 'deleted' | 'viewers' | 'stories' | 'downloads' | 'replies';
+export type VaultTab = 'pinned' | 'deleted' | 'viewers' | 'stories' | 'downloads' | 'replies';
 
 interface Props {
   initialTab?: VaultTab;
@@ -54,6 +62,7 @@ export const VaultDrawer: React.FC<Props> = ({
 }) => {
   const [tab, setTab] = useState<VaultTab>(initialTab);
   const [search, setSearch] = useState('');
+  const [pinned, setPinned] = useState<PinnedItem[]>([]);
   const [deleted, setDeleted] = useState<VaultMessage[]>([]);
   const [viewers, setViewers] = useState<StoryViewerRecord[]>([]);
   const [stories, setStories] = useState<StoryHistoryEntry[]>([]);
@@ -67,8 +76,13 @@ export const VaultDrawer: React.FC<Props> = ({
   const [noteTag, setNoteTag] = useState('');
   const [noteBody, setNoteBody] = useState('');
 
+  useEffect(() => {
+    setTab(initialTab);
+  }, [initialTab]);
+
   const refresh = async () => {
-    const [d, v, s, dlRes, r, n] = await Promise.all([
+    const [p, d, v, s, dlRes, r, n] = await Promise.all([
+      getPinnedItems(),
       getDeletedMessages(),
       getAllStoryViewers(),
       getStoryHistory(),
@@ -79,6 +93,7 @@ export const VaultDrawer: React.FC<Props> = ({
       getQuickReplies(),
       getContactNotes(),
     ]);
+    setPinned(p);
     setDeleted(d);
     setViewers(v);
     setStories(s);
@@ -89,6 +104,11 @@ export const VaultDrawer: React.FC<Props> = ({
 
   useEffect(() => {
     void refresh();
+    const onCountsChanged = () => {
+      void refresh();
+    };
+    window.addEventListener('nista:counts-changed', onCountsChanged);
+    return () => window.removeEventListener('nista:counts-changed', onCountsChanged);
   }, []);
 
   const q = search.trim().toLowerCase();
@@ -151,6 +171,10 @@ export const VaultDrawer: React.FC<Props> = ({
         </div>
 
         <div className="nista-tabs">
+          <button type="button" className={`nista-tab ${tab === 'pinned' ? 'active' : ''}`} onClick={() => setTab('pinned')}>
+            <Bookmark size={12} style={{ verticalAlign: 'middle', marginRight: 4 }} />
+            Pinned ({pinned.length})
+          </button>
           <button type="button" className={`nista-tab ${tab === 'deleted' ? 'active' : ''}`} onClick={() => setTab('deleted')}>
             <Archive size={12} style={{ verticalAlign: 'middle', marginRight: 4 }} />
             Deleted DMs ({deleted.length})
@@ -185,6 +209,140 @@ export const VaultDrawer: React.FC<Props> = ({
                 onChange={(e) => setSearch(e.target.value)}
               />
             </div>
+          )}
+
+          {tab === 'pinned' && (
+            <>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+                <div className="nista-muted">Posts, Reels, and Stories you pinned locally in Nista.</div>
+                {pinned.length > 0 && (
+                  <button
+                    type="button"
+                    className="nista-btn danger"
+                    onClick={async () => {
+                      await clearPinnedItems();
+                      window.dispatchEvent(new CustomEvent('nista:counts-changed'));
+                      await refresh();
+                      onToast('Cleared all pinned items.');
+                    }}
+                  >
+                    <Trash2 size={12} /> Clear Pinned
+                  </button>
+                )}
+              </div>
+              {pinned.filter(
+                (p) =>
+                  !q ||
+                  p.username.toLowerCase().includes(q) ||
+                  (p.caption || '').toLowerCase().includes(q) ||
+                  p.kind.toLowerCase().includes(q),
+              ).length === 0 ? (
+                <div className="nista-card nista-muted" style={{ textAlign: 'center', padding: 24 }}>
+                  No pinned posts yet. Click the Pin icon on any feed post, Reel, or Story to save it here.
+                </div>
+              ) : (
+                pinned
+                  .filter(
+                    (p) =>
+                      !q ||
+                      p.username.toLowerCase().includes(q) ||
+                      (p.caption || '').toLowerCase().includes(q) ||
+                      p.kind.toLowerCase().includes(q),
+                  )
+                  .map((p) => {
+                    const previewSrc = p.thumbnailUrl || (p.kind !== 'reel' ? p.mediaUrl : undefined);
+                    return (
+                      <div key={p.key} className="nista-pinned-card">
+                        {previewSrc ? (
+                          <img src={previewSrc} alt={p.username} className="nista-pinned-thumb" />
+                        ) : (
+                          <div className="nista-pinned-thumb">
+                            {p.kind === 'reel' ? <Film size={20} /> : <ImageIcon size={20} />}
+                          </div>
+                        )}
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 2 }}>
+                            <strong style={{ fontSize: 12.5 }}>@{p.username}</strong>
+                            <span className="nista-badge" style={{ marginLeft: 0, textTransform: 'uppercase' }}>
+                              {p.kind}
+                            </span>
+                            <span className="nista-muted">{formatCompactDate(p.pinnedAt, use24h)}</span>
+                          </div>
+                          {p.caption ? (
+                            <div
+                              className="nista-muted"
+                              style={{
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                              }}
+                            >
+                              {p.caption}
+                            </div>
+                          ) : (
+                            <div className="nista-muted">{p.postUrl}</div>
+                          )}
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                          <button
+                            type="button"
+                            className="nista-btn"
+                            style={{ padding: '5px 9px' }}
+                            onClick={() => chrome.runtime.sendMessage({ type: 'NISTA_OPEN_TAB', url: p.postUrl })}
+                            title="Open permalink"
+                          >
+                            <ExternalLink size={12} /> Open
+                          </button>
+                          {p.mediaUrl && !p.mediaUrl.startsWith('blob:') && (
+                            <button
+                              type="button"
+                              className="nista-btn"
+                              style={{ padding: '5px 9px' }}
+                              onClick={async () => {
+                                const mediaType = p.kind === 'reel' ? 'video' : 'image';
+                                const ext = guessExtension(p.mediaUrl!, mediaType);
+                                const res = (await chrome.runtime.sendMessage({
+                                  type: 'NISTA_DOWNLOAD_SINGLE',
+                                  payload: {
+                                    url: p.mediaUrl!,
+                                    filename: `${sanitizeFilename(p.username)}_${p.key}.${ext}`,
+                                    category: 'Pinned',
+                                    mediaType,
+                                    username: p.username,
+                                  },
+                                })) as { ok: boolean; error?: string };
+                                if (res?.ok) {
+                                  window.dispatchEvent(new CustomEvent('nista:counts-changed'));
+                                  onToast('Downloaded pinned item.');
+                                } else {
+                                  onToast(res?.error || 'Download failed.', true);
+                                }
+                              }}
+                              title="Download pinned media"
+                            >
+                              <Download size={12} />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="nista-btn danger"
+                            style={{ padding: '5px 9px' }}
+                            onClick={async () => {
+                              await removePinnedItem(p.key);
+                              window.dispatchEvent(new CustomEvent('nista:counts-changed'));
+                              await refresh();
+                              onToast('Unpinned item.');
+                            }}
+                            title="Unpin"
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })
+              )}
+            </>
           )}
 
           {tab === 'viewers' && (
@@ -344,6 +502,7 @@ export const VaultDrawer: React.FC<Props> = ({
                     className="nista-btn danger"
                     onClick={async () => {
                       await chrome.runtime.sendMessage({ type: 'NISTA_CLEAR_DOWNLOAD_LOG' });
+                      window.dispatchEvent(new CustomEvent('nista:counts-changed'));
                       await refresh();
                       onToast('Cleared download log.');
                     }}
