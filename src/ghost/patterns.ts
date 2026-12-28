@@ -21,23 +21,24 @@ export const TYPING_URL_RE =
   /\/api\/v1\/direct_v2\/threads\/(?:([^/]+)\/)?indicate_activity|\/direct_v2\/.*typing/i;
 
 export const REELS_WATCH_URL_RE =
-  /\/api\/v1\/(?:clips\/write_seen_state|media\/[^/]+\/seen|media\/seen)|\/logging_client_events|\/ajax\/bz|\/api\/v1\/ads\/track|\/qp\/batch_fetch|\/api\/v1\/clips\/.*log|falco/i;
+  /\/api\/v1\/(?:clips\/write_seen_state|media\/[^/]+\/seen|media\/seen|ads\/track)|\/logging_client_events/i;
 
 export const LIVE_HEARTBEAT_URL_RE =
   /\/api\/v1\/live\/[^/]+\/(?:heartbeat_and_get_viewer_count|get_viewer_list|join|seen|ping)/i;
 
-// GraphQL friendly names / body markers
+// GraphQL friendly operation names (NEVER scan raw request bodies — read queries frequently
+// contain field/variable names like last_read_watermark_ts, view_seen_at, or is_typing).
 const STORY_SEEN_GQL_RE =
-  /(?:PolarisStories.*Seen|Story.*Seen|Reel.*Seen|view_seen_at|stories_reel_seen|usePolarisStoriesV3SeenMutation)/i;
+  /(?:PolarisStories.*Seen|Story.*Seen|Reel.*Seen|stories_reel_seen|usePolarisStoriesV3SeenMutation)/i;
 
 const DM_SEEN_GQL_RE =
-  /(?:Direct.*(?:MarkSeen|Seen|ReadReceipt)|mark_thread_seen|mark_seen|send_read_receipt|last_read_watermark_ts|igd_read_receipt)/i;
+  /(?:Direct.*(?:MarkSeen|SeenMutation|ReadReceipt)|mark_thread_seen|mark_seen|send_read_receipt|igd_read_receipt)/i;
 
 const DM_SEND_GQL_RE =
   /(?:Direct.*Send(?:Message|Text|Media)|send_text_message|send_message|LSThreadSendMessage)/i;
 
 const TYPING_GQL_RE =
-  /(?:TypingIndicator|SendTyping|indicate_activity|is_typing|activity_indicator|typing_state|update_typing)/i;
+  /(?:TypingIndicator|SendTyping|indicate_activity|update_typing|activity_indicator)/i;
 
 const REELS_WATCH_GQL_RE =
   /(?:Clips.*Seen|Reels.*Seen|write_seen_state|playback_event|video_watch_time|log_impression|falco_log|ig_organic_video_view|media_impression|usePolarisClipsSeenMutation)/i;
@@ -48,12 +49,17 @@ const LIVE_GQL_RE =
 const STRICT_MUTATION_RE =
   /(?:seen|read.?receipt|mark.?read|typing|activity.?indicator|heartbeat|impression|watch.?time|playback.?event)/i;
 
-// WebSocket / MQTT payload markers (Instagram Lightspeed / MQTT over WS)
+// Explicit read-only GraphQL queries must NEVER be blocked or DM threads and profile grids crash
+// with "Something went wrong" / blank "Your messages".
+const GQL_READ_QUERY_RE = /Query$/i;
+
+// WebSocket / MQTT payload markers — strictly match outgoing WRITE actions/tasks only,
+// NOT passive field names present in thread fetch/sync payloads.
 const WS_DM_SEEN_RE =
-  /"(?:mark_seen|mark_thread_seen|send_read_receipt|last_read_watermark_ts|read_watermark_ts|mark_read|thread_seen|item_seen|dm_seen)"|"action"\s*:\s*"mark_seen"|"op"\s*:\s*"mark_seen"|read_receipt|markThreadRead|sendReadReceipt/i;
+  /"(?:mark_seen|mark_thread_seen|send_read_receipt|mark_read|thread_seen|item_seen|dm_seen)"|"action"\s*:\s*"(?:mark_seen|mark_read)"|"op"\s*:\s*"(?:mark_seen|mark_read)"|"task"\s*:\s*"(?:mark_read|mark_seen|read_receipt)"|markThreadRead|sendReadReceipt/i;
 
 const WS_TYPING_RE =
-  /"(?:indicate_activity|is_typing|typing_status|typing_state|activity_indicator|sender_typing)"|"task"\s*:\s*"typing"|typing_indicator|indicateActivity/i;
+  /"(?:indicate_activity|typing_indicator)"|"task"\s*:\s*"typing"|indicateActivity/i;
 
 const WS_DM_SEND_RE =
   /"(?:send_message|send_text|broadcast_text|reply_text|igd_send_message)"|"item_type"\s*:\s*"text".*"mutation_token"/i;
@@ -125,17 +131,26 @@ export function classifyOutgoingHttp(
   const isMutation = upperMethod === 'POST' || upperMethod === 'PUT' || upperMethod === 'PATCH';
   const threadId = extractThreadIdFromText(url) || extractThreadIdFromText(bodyText);
   const friendly = extractGqlFriendlyName(bodyText);
-  const probe = `${friendly ?? ''} ${bodyText.slice(0, 4000)}`;
+  const isGraphql = /\/graphql/i.test(url);
+
+  // Never block GraphQL read-only Queries (prevents breaking DM thread loading & Profile grids)
+  if (isGraphql && friendly && GQL_READ_QUERY_RE.test(friendly)) {
+    return null;
+  }
+
+  // Only inspect operation name for GraphQL requests; scanning full bodyText causes false positives
+  // on profile posts and DM inbox/thread payloads.
+  const gqlTarget = friendly ?? '';
 
   // 1. Story Seen
   if (settings.hideStorySeen) {
     if (STORY_SEEN_URL_RE.test(url)) {
       return { category: 'story_seen', detail: `Blocked REST ${safePath(url)}` };
     }
-    if (isMutation && /\/graphql/i.test(url) && STORY_SEEN_GQL_RE.test(probe)) {
+    if (isMutation && isGraphql && gqlTarget && STORY_SEEN_GQL_RE.test(gqlTarget)) {
       return {
         category: 'story_seen',
-        detail: `Blocked GraphQL ${friendly || 'story_seen'}`,
+        detail: `Blocked GraphQL ${gqlTarget}`,
       };
     }
   }
@@ -149,10 +164,10 @@ export function classifyOutgoingHttp(
         threadId,
       };
     }
-    if (isMutation && TYPING_GQL_RE.test(probe)) {
+    if (isMutation && isGraphql && gqlTarget && TYPING_GQL_RE.test(gqlTarget)) {
       return {
         category: 'typing',
-        detail: `Blocked typing ${friendly || safePath(url)}`,
+        detail: `Blocked typing ${gqlTarget}`,
         threadId,
       };
     }
@@ -167,10 +182,10 @@ export function classifyOutgoingHttp(
         threadId,
       };
     }
-    if (isMutation && DM_SEEN_GQL_RE.test(probe) && !DM_SEND_GQL_RE.test(probe)) {
+    if (isMutation && isGraphql && gqlTarget && DM_SEEN_GQL_RE.test(gqlTarget) && !DM_SEND_GQL_RE.test(gqlTarget)) {
       return {
         category: 'dm_seen',
-        detail: `Blocked DM seen ${friendly || safePath(url)}`,
+        detail: `Blocked DM seen ${gqlTarget}`,
         threadId,
       };
     }
@@ -184,10 +199,10 @@ export function classifyOutgoingHttp(
         detail: `Blocked Live heartbeat ${safePath(url)}`,
       };
     }
-    if (isMutation && LIVE_GQL_RE.test(probe)) {
+    if (isMutation && isGraphql && gqlTarget && LIVE_GQL_RE.test(gqlTarget)) {
       return {
         category: 'live_heartbeat',
-        detail: `Blocked Live ${friendly || safePath(url)}`,
+        detail: `Blocked Live ${gqlTarget}`,
       };
     }
   }
@@ -200,21 +215,22 @@ export function classifyOutgoingHttp(
         detail: `Blocked telemetry ${safePath(url)}`,
       };
     }
-    if (isMutation && REELS_WATCH_GQL_RE.test(probe)) {
+    if (isMutation && isGraphql && gqlTarget && REELS_WATCH_GQL_RE.test(gqlTarget)) {
       return {
         category: 'reels_watch',
-        detail: `Blocked watch telemetry ${friendly || safePath(url)}`,
+        detail: `Blocked watch telemetry ${gqlTarget}`,
       };
     }
   }
 
-  // 6. Strict Lock Mode fail-closed guard (never blocks actual DM send)
+  // 6. Strict Lock Mode fail-closed guard (never blocks actual DM send or GraphQL read queries)
   if (
     settings.strictLockMode &&
     isMutation &&
     !DM_SEND_URL_RE.test(url) &&
-    !DM_SEND_GQL_RE.test(probe) &&
+    !DM_SEND_GQL_RE.test(gqlTarget) &&
     friendly &&
+    !GQL_READ_QUERY_RE.test(friendly) &&
     STRICT_MUTATION_RE.test(friendly)
   ) {
     return {
