@@ -38,6 +38,7 @@ import {
   tryWriteAutoSaveToRememberedFolder,
 } from '../features/folder-writer';
 import {
+  getAutoSaveStatusKey,
   getTrackedUsersForAccount,
   setTrackedUsersForAccount,
 } from '../shared/autosave';
@@ -51,6 +52,7 @@ import { createEmptyGhostStats, DEFAULT_SETTINGS, PROFILES_STORAGE_KEY, SETTINGS
 import { getActiveIgUserIdFromCookie } from '../shared/format';
 import { isExtAlive, safeSendBg } from '../shared/runtime';
 import type {
+  AutoSaveAccountStatus,
   BgMessage,
   GhostStats,
   StoryGqlTemplate,
@@ -138,6 +140,9 @@ const NistaApp: React.FC = () => {
 
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
+  const profilesRef = useRef(profiles);
+  profilesRef.current = profiles;
+  const toggleAutoSaveRef = useRef<(user: string, enabled: boolean) => Promise<void>>(async () => {});
   const loopGuardRef = useRef<ReelLoopGuard | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const lastApiCapturedKeyRef = useRef<string>('');
@@ -147,18 +152,32 @@ const NistaApp: React.FC = () => {
 
   const theme = settings.focus.theme || (settings.focus.oledDark ? 'royal-black' : 'royal-dark');
 
+  const getActiveOwnerId = (): string | undefined =>
+    profilesRef.current.find((p) => p.isActive)?.meta.id || getActiveIgUserIdFromCookie();
+
+  const resolveActiveOwnerId = async (): Promise<string | undefined> => {
+    const syncId = getActiveOwnerId();
+    if (syncId) return syncId;
+    const res = await sendBg<{ ok?: boolean; userId?: string }>({ type: 'NISTA_GET_ACTIVE_USER_ID' });
+    return res?.ok && res.userId ? res.userId : undefined;
+  };
+
   const showToast = (msg: string, isError = false) => {
     setToast({ msg, isError });
     if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
     toastTimerRef.current = window.setTimeout(() => setToast(null), 3200);
   };
 
-  const updateSettings = async (patch: SettingsPatch) => {
+  const updateSettings = async (patch: SettingsPatch): Promise<boolean> => {
     const res = await sendBg({ type: 'NISTA_UPDATE_SETTINGS', patch });
     if (res?.ok && res.settings) {
       setSettings(res.settings);
       settingsRef.current = res.settings;
-      emitIsoToMain({ kind: 'settings_sync', settings: res.settings.ghost });
+      emitIsoToMain({
+        kind: 'settings_sync',
+        settings: res.settings.ghost,
+        loopStories: res.settings.ux.loopStories,
+      });
       applyPageStyles(res.settings.focus, res.settings.ux);
       loopGuardRef.current?.updateSettings(res.settings.loopGuard);
       if (typeof res.dnrActive === 'boolean') {
@@ -167,8 +186,94 @@ const NistaApp: React.FC = () => {
           health: { ...prev.health, dnrActive: res.dnrActive! },
         }));
       }
+      return true;
+    }
+    return false;
+  };
+
+  const handleToggleAutoSaveUser = async (user: string, enabled: boolean): Promise<void> => {
+    const norm = user.trim().replace(/^@+/, '').toLowerCase();
+    if (!norm) return;
+    const ownerId = await resolveActiveOwnerId();
+    const cur = getTrackedUsersForAccount(settingsRef.current.downloads, ownerId);
+    const next = enabled ? Array.from(new Set([...cur, norm])) : cur.filter((u) => u !== norm);
+    const scoped = setTrackedUsersForAccount(settingsRef.current.downloads, ownerId, next);
+    const dlPatch = {
+      ...scoped,
+      ...(enabled ? { autoSaveStories: true } : {}),
+    };
+
+    const savedOk = await updateSettings({ downloads: dlPatch });
+    if (!savedOk) {
+      showToast(`Could not update auto-save setting for @${norm}.`, true);
+      return;
+    }
+    window.dispatchEvent(new CustomEvent('nista:autosave-updated'));
+
+    if (!enabled) {
+      showToast(`Stopped auto-saving stories from @${norm}.`);
+      return;
+    }
+
+    const nextSettings = {
+      ...settingsRef.current.downloads,
+      ...dlPatch,
+      autoSaveStoryUsers: [norm],
+      autoSaveStoryUsersByAccount: {
+        ...(dlPatch.autoSaveStoryUsersByAccount || {}),
+        ...(ownerId ? { [ownerId]: [norm] } : {}),
+      },
+    };
+    const r = await checkAutoSaveStoriesForUsers(nextSettings, { force: true, activeUserId: ownerId });
+    if (r.saved > 0) {
+      void refreshCounts();
+      showToast(`Auto-saved ${r.saved} live stor${r.saved === 1 ? 'y' : 'ies'} from @${norm}.`);
+      return;
+    }
+    if (r.needsFolderPermission) {
+      void getRememberedFolderStatus().then((st) => {
+        if (st.name && st.permission !== 'granted') {
+          setFolderPermBanner({ pendingCount: r.pendingPermissionCount || 1, folderName: st.name });
+        }
+      });
+      showToast(`Auto-save ON for @${norm} — click Allow on the folder banner to save silently.`, true);
+      return;
+    }
+    if (r.skipReason === 'logged_out') {
+      showToast(`Auto-save ON for @${norm} — log into Instagram to start checking stories.`, true);
+      return;
+    }
+
+    const statusRes = await sendBg<{
+      ok?: boolean;
+      activeUserId?: string;
+      statuses?: Record<string, AutoSaveAccountStatus>;
+    }>({ type: 'NISTA_AUTOSAVE_STATUS' });
+    const resolvedOwnerId = ownerId || statusRes?.activeUserId;
+    const statusKey = getAutoSaveStatusKey(norm, resolvedOwnerId);
+    const st = statusRes?.statuses?.[statusKey] || statusRes?.statuses?.[norm];
+    const directError = r.errors?.[norm] || r.errors?.[statusKey];
+
+    if ((r.failed ?? 0) > 0 || directError || st?.lastResult === 'error') {
+      showToast(
+        `Auto-save ON for @${norm} — check failed: ${directError || st?.lastError || 'will retry automatically'}.`,
+        true,
+      );
+    } else if (st?.lastResult === 'private_not_followed') {
+      showToast(`Auto-save ON for @${norm} — private account (follow first).`, true);
+    } else if (st?.lastResult === 'downloading') {
+      showToast(`Auto-save ON for @${norm} — downloading live story…`);
+    } else if (st?.lastResult === 'up_to_date') {
+      showToast(`Auto-save ON for @${norm} — today's live stories are already saved.`);
+    } else if (st?.lastResult === 'no_stories') {
+      showToast(`Auto-save ON for @${norm} — no active stories right now (will save future stories).`);
+    } else if (r.skipReason === 'disabled') {
+      showToast(`Auto-save is paused — enable Auto-Save Stories in Settings to check @${norm}.`, true);
+    } else {
+      showToast(`Auto-save ON for @${norm} — will save future stories automatically.`);
     }
   };
+  toggleAutoSaveRef.current = handleToggleAutoSaveUser;
 
   const refreshProfiles = async () => {
     const res = await sendBg<{ ok: boolean; profiles?: ProfileSummary[] }>({
@@ -437,44 +542,7 @@ const NistaApp: React.FC = () => {
     const onToggleAutoSaveEvent = (e: Event) => {
       const detail = (e as CustomEvent<{ username?: string; enabled?: boolean }>).detail;
       if (!detail?.username) return;
-      const norm = detail.username.toLowerCase();
-      const enabled = Boolean(detail.enabled);
-      const ownerId = getActiveIgUserIdFromCookie();
-      const cur = getTrackedUsersForAccount(settingsRef.current.downloads, ownerId);
-      const next = enabled
-        ? Array.from(new Set([...cur, norm]))
-        : cur.filter((u) => u !== norm);
-      const scoped = setTrackedUsersForAccount(settingsRef.current.downloads, ownerId, next);
-      const dlPatch = {
-        ...scoped,
-        ...(enabled ? { autoSaveStories: true } : {}),
-      };
-      void updateSettings({ downloads: dlPatch });
-      if (enabled) {
-        const nextSettings = {
-          ...settingsRef.current.downloads,
-          ...dlPatch,
-          autoSaveStoryUsers: [norm],
-          autoSaveStoryUsersByAccount: {
-            ...(dlPatch.autoSaveStoryUsersByAccount || {}),
-            ...(ownerId ? { [ownerId]: [norm] } : {}),
-          },
-        };
-        void checkAutoSaveStoriesForUsers(nextSettings, {
-          force: true,
-          onUpdateLastChecked: (nextMap) => {
-            void updateSettings({ downloads: { autoSaveLastChecked: nextMap } });
-          },
-        }).then((r) => {
-          if (r.saved > 0) {
-            showToast(`Auto-saved ${r.saved} live stor${r.saved === 1 ? 'y' : 'ies'} from @${norm}.`);
-          } else {
-            showToast(`Auto-save ON for @${norm} (no unsaved live stories right now — will save future stories).`);
-          }
-        });
-      } else {
-        showToast(`Stopped auto-saving stories from @${norm}.`);
-      }
+      void toggleAutoSaveRef.current(detail.username, Boolean(detail.enabled));
     };
 
     const onOpenScheduleDm = (e: Event) => {
@@ -519,7 +587,7 @@ const NistaApp: React.FC = () => {
         }
         case 'dm_messages': {
           if (!settingsRef.current.vault.enabled) break;
-          const ownerId = getActiveIgUserIdFromCookie();
+          const ownerId = getActiveOwnerId();
           const stamped = ownerId
             ? payload.messages.map((m) => ({ ...m, ownerUserId: m.ownerUserId || ownerId }))
             : payload.messages;
@@ -569,7 +637,7 @@ const NistaApp: React.FC = () => {
         }
         case 'story_seen_attempt': {
           if (settingsRef.current.vault.keepStoryGhostHistory) {
-            const ownerId = getActiveIgUserIdFromCookie();
+            const ownerId = getActiveOwnerId();
             void addStoryHistory(
               ownerId ? { ...payload.story, ownerUserId: payload.story.ownerUserId || ownerId } : payload.story,
             );
@@ -578,7 +646,7 @@ const NistaApp: React.FC = () => {
         }
         case 'story_viewers': {
           if (settingsRef.current.vault.trackOwnStoryViewers) {
-            const ownerId = getActiveIgUserIdFromCookie();
+            const ownerId = getActiveOwnerId();
             const stampedViewers = ownerId
               ? payload.viewers.map((v) => ({ ...v, ownerUserId: v.ownerUserId || ownerId }))
               : payload.viewers;
@@ -744,6 +812,7 @@ const NistaApp: React.FC = () => {
         force,
       }).then((res) => {
         if (res?.saved && res.saved > 0) {
+          void refreshCounts();
           showToast(`Auto-saved ${res.saved} new stor${res.saved === 1 ? 'y' : 'ies'}.`);
         }
         if (res?.needsFolderPermission) {
@@ -769,7 +838,7 @@ const NistaApp: React.FC = () => {
           st.name &&
           st.permission !== 'granted' &&
           settingsRef.current.downloads.autoSaveStories &&
-          getTrackedUsersForAccount(settingsRef.current.downloads, getActiveIgUserIdFromCookie()).length > 0
+          getTrackedUsersForAccount(settingsRef.current.downloads, getActiveOwnerId()).length > 0
         ) {
           setFolderPermBanner({ pendingCount: 0, folderName: st.name });
         }
@@ -964,45 +1033,9 @@ const NistaApp: React.FC = () => {
         <ProfileDownloadModal
           username={profileDlUser}
           downloadSettings={settings.downloads}
-          onToggleAutoSaveUser={(user, enabled) => {
-            const norm = user.toLowerCase();
-            const ownerId = getActiveIgUserIdFromCookie();
-            const cur = getTrackedUsersForAccount(settingsRef.current.downloads, ownerId);
-            const next = enabled
-              ? Array.from(new Set([...cur, norm]))
-              : cur.filter((u) => u !== norm);
-            const scoped = setTrackedUsersForAccount(settingsRef.current.downloads, ownerId, next);
-            const dlPatch = {
-              ...scoped,
-              ...(enabled ? { autoSaveStories: true } : {}),
-            };
-            void updateSettings({ downloads: dlPatch });
-            if (enabled) {
-              const nextSettings = {
-                ...settingsRef.current.downloads,
-                ...dlPatch,
-                autoSaveStoryUsers: [norm],
-                autoSaveStoryUsersByAccount: {
-                  ...(dlPatch.autoSaveStoryUsersByAccount || {}),
-                  ...(ownerId ? { [ownerId]: [norm] } : {}),
-                },
-              };
-              void checkAutoSaveStoriesForUsers(nextSettings, {
-                force: true,
-                onUpdateLastChecked: (nextMap) => {
-                  void updateSettings({ downloads: { autoSaveLastChecked: nextMap } });
-                },
-              }).then((r) => {
-                if (r.saved > 0) {
-                  showToast(`Auto-saved ${r.saved} live stor${r.saved === 1 ? 'y' : 'ies'} from @${norm}.`);
-                } else {
-                  showToast(`Auto-save ON for @${norm} (no unsaved live stories right now — will save future stories).`);
-                }
-              });
-            } else {
-              showToast(`Stopped auto-saving stories from @${norm}.`);
-            }
-          }}
+          activeAccountId={profiles.find((p) => p.isActive)?.meta.id || getActiveIgUserIdFromCookie()}
+          timeZone={settings.ux.timeZone}
+          onToggleAutoSaveUser={(user, enabled) => void handleToggleAutoSaveUser(user, enabled)}
           onClose={() => setProfileDlUser(null)}
           onToast={showToast}
         />
@@ -1076,6 +1109,7 @@ const NistaApp: React.FC = () => {
           onClose={() => setLightbox(null)}
           onDownload={(mode) => {
             if (lightbox.ctx) void performDownload(lightbox.ctx, mode);
+            else showToast('Media context unavailable for download.', true);
           }}
           onOpenTab={(url) => void sendBg({ type: 'NISTA_OPEN_TAB', url })}
         />
@@ -1132,16 +1166,31 @@ const NistaApp: React.FC = () => {
               if (res.status === 'granted') {
                 setFolderPermBanner(null);
                 showToast(`Folder "${res.handle.name}/" unlocked — saving today's stories…`);
+                const activeId = await resolveActiveOwnerId();
                 const run = await checkAutoSaveStoriesForUsers(settingsRef.current.downloads, {
                   force: true,
+                  activeUserId: activeId,
                 });
                 if (run.saved > 0) {
+                  void refreshCounts();
                   showToast(`Auto-saved ${run.saved} new stor${run.saved === 1 ? 'y' : 'ies'}.`);
+                } else if (run.needsFolderPermission) {
+                  showToast(`Folder permission is still required to save silently.`, true);
+                } else if (run.skipReason === 'logged_out') {
+                  showToast(`Folder active — log into Instagram to check tracked stories.`, true);
                 } else if (run.failed && run.failed > 0) {
-                  showToast(`Folder active, ${run.failed} account check failed (will retry).`, true);
+                  const firstErr = Object.values(run.errors || {})[0];
+                  showToast(
+                    `Folder active, ${run.failed} account check failed${firstErr ? `: ${firstErr}` : ' (will retry)'}.`,
+                    true,
+                  );
                 } else {
                   showToast(`Folder "${res.handle.name}/" active — all tracked stories up to date.`);
                 }
+              } else if (res.status === 'cancelled') {
+                showToast('Folder permission cancelled — auto-save remains paused.', true);
+              } else {
+                showToast('Could not access folder picker in this browser.', true);
               }
             }}
           >
