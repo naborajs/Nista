@@ -232,6 +232,9 @@ async function igGetJson<T>(url: string, signal?: AbortSignal): Promise<T> {
     headers: igHeaders(),
     signal,
   });
+  if (res.redirected && /\/accounts\/login|\/challenge/i.test(res.url || '')) {
+    throw new Error('Instagram redirected to login/challenge.');
+  }
   if (res.status === 429) {
     throw new Error('Instagram temporarily rate-limited requests (HTTP 429). Wait a few minutes and try again.');
   }
@@ -242,7 +245,16 @@ async function igGetJson<T>(url: string, signal?: AbortSignal): Promise<T> {
   if (!ct.toLowerCase().includes('json')) {
     throw new Error('Instagram returned a non-JSON response (login or challenge may be required).');
   }
-  return (await res.json()) as T;
+  const json = (await res.json()) as T & { status?: string; message?: string; require_login?: boolean };
+  if (json && typeof json === 'object') {
+    if (json.require_login) {
+      throw new Error('Instagram login required.');
+    }
+    if (json.status === 'fail') {
+      throw new Error(json.message ? `Instagram error: ${json.message}` : 'Instagram returned status=fail.');
+    }
+  }
+  return json;
 }
 
 function extractUserIdFromText(text: string, username: string): string | undefined {
@@ -657,50 +669,84 @@ async function fetchStoriesViaGraphqlTemplate(
 ): Promise<{ ok: boolean; stories: StoryItemPreview[]; error?: string }> {
   const cleanUser = username.replace(/^@+/, '').trim().toLowerCase();
   const tokens = readLivePageTokens();
-  const body = buildStoryGqlRequestBody(template, userId, tokens);
-  const headers: Record<string, string> = {
-    ...igHeaders(),
-    'content-type': 'application/x-www-form-urlencoded',
-  };
-  if (template.friendlyName) headers['x-fb-friendly-name'] = template.friendlyName;
-  const lsdVal = tokens.lsd || template.extraFields.lsd;
-  if (lsdVal) headers['x-fb-lsd'] = lsdVal;
 
-  const res = await fetch(template.endpoint || 'https://www.instagram.com/api/graphql', {
-    method: 'POST',
-    credentials: 'include',
-    headers,
-    body,
-    signal,
-  });
-  if (!res.ok) {
-    return { ok: false, stories: [], error: `gql:HTTP ${res.status}` };
-  }
-  const ct = (res.headers.get('content-type') || '').toLowerCase();
-  if (!ct.includes('json')) {
-    return { ok: false, stories: [], error: 'gql:non-JSON' };
-  }
-  const json = (await res.json()) as { errors?: Array<{ message?: string }> };
-  const extracted = extractStoriesFromGraphql(json, cleanUser, preferPhotoForMusicStories, userId);
-  if (extracted.length > 0) {
-    const storyDir = buildStructuredPath('Stories', cleanUser);
-    return {
-      ok: true,
-      stories: extracted.map((c) => ({
-        storyId: c.storyId,
-        url: c.url,
-        thumbUrl: c.kind === 'image' ? c.url : undefined,
-        takenAt: c.takenAt,
-        kind: c.kind,
-        subfolder: storyDir,
-        filename: c.filename,
-      })),
+  const attempt = async (
+    stripStaleTokens: boolean,
+  ): Promise<{ ok: boolean; stories: StoryItemPreview[]; shouldRetry?: boolean; error?: string }> => {
+    const body = buildStoryGqlRequestBody(
+      template,
+      userId,
+      stripStaleTokens ? { stripStaleTokens: true } : tokens,
+    );
+    const headers: Record<string, string> = {
+      ...igHeaders(),
+      'content-type': 'application/x-www-form-urlencoded',
     };
+    if (template.friendlyName) headers['x-fb-friendly-name'] = template.friendlyName;
+    if (!stripStaleTokens) {
+      const lsdVal = tokens.lsd || template.extraFields.lsd;
+      if (lsdVal) headers['x-fb-lsd'] = lsdVal;
+    }
+
+    const res = await fetch(template.endpoint || 'https://www.instagram.com/api/graphql', {
+      method: 'POST',
+      credentials: 'include',
+      headers,
+      body,
+      signal,
+    });
+    if (res.redirected && /\/accounts\/login|\/challenge/i.test(res.url || '')) {
+      return { ok: false, stories: [], shouldRetry: false, error: 'gql:login-redirect' };
+    }
+    if (!res.ok) {
+      return {
+        ok: false,
+        stories: [],
+        shouldRetry: res.status === 400 || res.status === 401 || res.status === 403,
+        error: `gql:HTTP ${res.status}`,
+      };
+    }
+    const ct = (res.headers.get('content-type') || '').toLowerCase();
+    if (!ct.includes('json')) {
+      return { ok: false, stories: [], shouldRetry: true, error: 'gql:non-JSON' };
+    }
+    const json = (await res.json()) as { data?: unknown; errors?: Array<{ message?: string }> };
+    const extracted = extractStoriesFromGraphql(json, cleanUser, preferPhotoForMusicStories, userId);
+    if (extracted.length > 0) {
+      const storyDir = buildStructuredPath('Stories', cleanUser);
+      return {
+        ok: true,
+        stories: extracted.map((c) => ({
+          storyId: c.storyId,
+          url: c.url,
+          thumbUrl: c.kind === 'image' ? c.url : undefined,
+          takenAt: c.takenAt,
+          kind: c.kind,
+          subfolder: storyDir,
+          filename: c.filename,
+        })),
+      };
+    }
+    if (json.errors?.length) {
+      return {
+        ok: false,
+        stories: [],
+        shouldRetry: true,
+        error: `gql:${json.errors[0]?.message || 'error'}`,
+      };
+    }
+    if (json.data === null || json.data === undefined) {
+      return { ok: false, stories: [], shouldRetry: true, error: 'gql:empty-data' };
+    }
+    return { ok: true, stories: [] };
+  };
+
+  const first = await attempt(false);
+  if (first.stories.length > 0 || (first.ok && !first.error)) return first;
+  if (!first.ok && first.shouldRetry) {
+    return attempt(true);
   }
-  if (json.errors?.length) {
-    return { ok: false, stories: [], error: `gql:${json.errors[0]?.message || 'error'}` };
-  }
-  return { ok: true, stories: [] };
+  return first;
 }
 
 export async function listActiveStoriesWithDiagnostics(
@@ -751,12 +797,16 @@ export async function listActiveStoriesWithDiagnostics(
 
   // 1. Primary: /feed/user/{userId}/story/ (avoids HTTP 500 on deprecated GET /reels_media/)
   try {
-    const storyJson = await igGetJson<{ reel?: { items?: RawMediaNode[] } }>(
+    const storyJson = await igGetJson<{ reel?: { items?: RawMediaNode[] } | null; status?: string }>(
       `https://www.instagram.com/api/v1/feed/user/${encodeURIComponent(userId)}/story/`,
       signal,
     );
-    anySucceeded = true;
-    nodes = storyJson.reel?.items || [];
+    if (Array.isArray(storyJson.reel?.items) && storyJson.reel!.items!.length > 0) {
+      nodes = storyJson.reel!.items!;
+      anySucceeded = true;
+    } else if (storyJson.status === 'ok' || storyJson.reel === null) {
+      anySucceeded = true;
+    }
   } catch (err) {
     if ((err as Error).name === 'AbortError') throw err;
     errors.push(`story:${err instanceof Error ? err.message : String(err)}`);
@@ -766,13 +816,13 @@ export async function listActiveStoriesWithDiagnostics(
   if (!nodes.length) {
     try {
       const trayJson = await igGetJson<{
+        status?: string;
         tray?: Array<{
           id?: string | number;
           user?: { pk?: string | number; id?: string | number; username?: string };
           items?: RawMediaNode[];
         }>;
       }>('https://www.instagram.com/api/v1/feed/reels_tray/', signal);
-      anySucceeded = true;
       const hit = (trayJson.tray || []).find(
         (r) =>
           String(r.id || '') === userId ||
@@ -781,6 +831,10 @@ export async function listActiveStoriesWithDiagnostics(
       );
       if (hit?.items?.length) {
         nodes = hit.items;
+        anySucceeded = true;
+      } else if (hit && Array.isArray(hit.items)) {
+        // Only mark succeeded when the target user is explicitly present with an empty items array
+        anySucceeded = true;
       }
     } catch (err) {
       if ((err as Error).name === 'AbortError') throw err;
@@ -801,16 +855,41 @@ export async function listActiveStoriesWithDiagnostics(
         body: new URLSearchParams({ reel_ids: userId }).toString(),
         signal,
       });
-      if (postRes.ok) {
+      if (postRes.redirected && /\/accounts\/login|\/challenge/i.test(postRes.url || '')) {
+        errors.push('post_reels:login-redirect');
+      } else if (postRes.ok) {
         const ct = (postRes.headers.get('content-type') || '').toLowerCase();
         if (ct.includes('json')) {
-          anySucceeded = true;
           const pJson = (await postRes.json()) as {
+            status?: string;
+            message?: string;
             reels?: Record<string, { items?: RawMediaNode[] }>;
             reels_media?: Array<{ items?: RawMediaNode[] }>;
             reel?: { items?: RawMediaNode[] };
           };
-          nodes = pJson.reels?.[userId]?.items || pJson.reels_media?.[0]?.items || pJson.reel?.items || [];
+          if (pJson.status === 'fail') {
+            errors.push(`post_reels:${pJson.message || 'fail'}`);
+          } else {
+            nodes = pJson.reels?.[userId]?.items || pJson.reels_media?.[0]?.items || pJson.reel?.items || [];
+            if (!nodes.length) {
+              const deep = extractStoriesFromGraphql(pJson, cleanUser, preferPhotoForMusicStories, userId);
+              if (deep.length > 0) {
+                const storyDir = buildStructuredPath('Stories', cleanUser);
+                return {
+                  stories: deep.map((c) => ({
+                    storyId: c.storyId,
+                    url: c.url,
+                    thumbUrl: c.kind === 'image' ? c.url : undefined,
+                    takenAt: c.takenAt,
+                    kind: c.kind,
+                    subfolder: storyDir,
+                    filename: c.filename,
+                  })),
+                };
+              }
+            }
+            if (pJson.status === 'ok' || nodes.length > 0) anySucceeded = true;
+          }
         } else {
           errors.push('post_reels:non-JSON');
         }
@@ -827,16 +906,34 @@ export async function listActiveStoriesWithDiagnostics(
   if (!nodes.length) {
     try {
       const json = await igGetJson<{
+        status?: string;
         reels?: Record<string, { items?: RawMediaNode[] }>;
         reels_media?: Array<{ items?: RawMediaNode[] }>;
         reel?: { items?: RawMediaNode[] };
       }>(`https://www.instagram.com/api/v1/feed/reels_media/?reel_ids=${encodeURIComponent(userId)}`, signal);
-      anySucceeded = true;
       nodes =
         json.reels?.[userId]?.items ||
         json.reels_media?.[0]?.items ||
         json.reel?.items ||
         [];
+      if (!nodes.length) {
+        const deep = extractStoriesFromGraphql(json, cleanUser, preferPhotoForMusicStories, userId);
+        if (deep.length > 0) {
+          const storyDir = buildStructuredPath('Stories', cleanUser);
+          return {
+            stories: deep.map((c) => ({
+              storyId: c.storyId,
+              url: c.url,
+              thumbUrl: c.kind === 'image' ? c.url : undefined,
+              takenAt: c.takenAt,
+              kind: c.kind,
+              subfolder: storyDir,
+              filename: c.filename,
+            })),
+          };
+        }
+      }
+      if (json.status === 'ok' || nodes.length > 0) anySucceeded = true;
     } catch (err) {
       if ((err as Error).name === 'AbortError') throw err;
       errors.push(`get_reels:${err instanceof Error ? err.message : String(err)}`);
@@ -850,9 +947,11 @@ export async function listActiveStoriesWithDiagnostics(
         credentials: 'include',
         signal,
       });
-      if (htmlRes.ok) {
+      if (htmlRes.redirected && /\/accounts\/login|\/challenge/i.test(htmlRes.url || '')) {
+        errors.push('story_html:login-redirect');
+      } else if (htmlRes.ok) {
         const html = await htmlRes.text();
-        const extracted = extractStoriesFromHtml(html, cleanUser, preferPhotoForMusicStories);
+        const extracted = extractStoriesFromHtml(html, cleanUser, preferPhotoForMusicStories, userId);
         if (extracted.length > 0) {
           const storyDir = buildStructuredPath('Stories', cleanUser);
           return {
@@ -913,7 +1012,7 @@ export async function listActiveStoriesWithDiagnostics(
         takenAt: node.taken_at ? node.taken_at * 1000 : undefined,
         kind: 'video',
         subfolder: storyDir,
-        filename: `${safeUser}_${tsTag}_story_${id}.mp4`,
+        filename: `${safeUser}_${tsTag}_story_${id}.${guessExtension(vidUrl, 'video')}`,
       });
     } else if (imgUrl) {
       out.push({
@@ -1183,13 +1282,17 @@ export async function listProfileFeedPreviews(
     const isCarousel = Boolean(a.querySelector('svg[aria-label*="Carousel" i], svg[aria-label*="Sidecar" i]'));
     if (filter === 'reels' && !isReel) continue;
     const permalink = `https://www.instagram.com/${isReel ? 'reel' : 'p'}/${code}/`;
+    const subfolder = isReel
+      ? buildStructuredPath('Reels', username)
+      : buildStructuredPath('Posts', username, 'Single');
+    const filename = `${safeUser}_${formatShortDate(Date.now())}_${code}.${isReel ? 'mp4' : guessExtension(imgUrl || '', 'image')}`;
     const item: SelectableMediaItem = {
       id: code,
       url: isCarousel || isReel ? permalink : imgUrl || permalink,
       thumbUrl: imgUrl,
       kind: isReel ? 'video' : 'image',
-      subfolder: isReel ? 'Reels' : 'Photos',
-      filename: `${safeUser}_${formatShortDate(Date.now())}_${code}.${isReel ? 'mp4' : guessExtension(imgUrl || '', 'image')}`,
+      subfolder,
+      filename,
       label: code,
       isCarousel,
       slideCount: isCarousel ? undefined : 1,
@@ -1197,8 +1300,8 @@ export async function listProfileFeedPreviews(
         {
           url: isCarousel || isReel ? permalink : imgUrl || permalink,
           kind: isReel ? 'video' : 'image',
-          subfolder: isReel ? 'Reels' : 'Photos',
-          filename: `${safeUser}_${formatShortDate(Date.now())}_${code}.${isReel ? 'mp4' : guessExtension(imgUrl || '', 'image')}`,
+          subfolder,
+          filename,
         },
       ],
     };
@@ -1220,6 +1323,7 @@ export async function downloadSelectedBatch(
   const safeUser = sanitizeFilename(username);
   // Expand any /p/{code}/ or /reel/{code}/ permalink items into ALL carousel_media slides at max resolution!
   const resolvedItems: BatchDownloadItem[] = [];
+  let failedExpansions = 0;
   for (let i = 0; i < items.length; i += 1) {
     const it = items[i]!;
     if (/instagram\.com\/(?:p|reel|reels)\/([A-Za-z0-9_-]+)/i.test(it.url)) {
@@ -1264,7 +1368,7 @@ export async function downloadSelectedBatch(
                       : node.product_type === 'clips'
                         ? buildStructuredPath('Reels', username)
                         : buildStructuredPath('Videos', username),
-                    filename: `${safeUser}_${dateTag}_${code}${pad}.mp4`,
+                    filename: `${safeUser}_${dateTag}_${code}${pad}.${guessExtension(vUrl, 'video')}`,
                   });
                 } else if (iUrl) {
                   resolvedItems.push({
@@ -1280,16 +1384,23 @@ export async function downloadSelectedBatch(
               continue;
             }
           } catch {
-            // skip unresolvable permalink
+            // count below
           }
         }
       }
+      failedExpansions += 1;
       continue;
     }
     resolvedItems.push(it);
   }
   if (!resolvedItems.length) {
-    return { ok: false, count: 0, message: 'Could not resolve direct media URLs for the selected items.' };
+    return {
+      ok: false,
+      count: 0,
+      message: failedExpansions > 0
+        ? `Could not resolve direct media URLs for ${failedExpansions} selected item(s).`
+        : 'Could not resolve direct media URLs for the selected items.',
+    };
   }
   if (resolvedItems.length === 1 && !asZip) {
     return downloadSingleProfileItem(resolvedItems[0]!, username, label);
@@ -1328,23 +1439,25 @@ export async function downloadSelectedBatch(
     stage: asZip ? `Zipping ${resolvedItems.length} selected items…` : `Downloading ${resolvedItems.length} selected items…`,
     collected: resolvedItems.length,
   });
+  const zipCategory = asZip ? buildStructuredPath('Profiles', username) : undefined;
   const res = (await safeSendBg({
     type: 'NISTA_DOWNLOAD_BATCH',
     items: resolvedItems,
-    category: asZip ? buildStructuredPath('Profiles', username) : undefined,
+    category: zipCategory,
     reason: label,
     username,
     asZip,
     zipName,
   } satisfies BgMessage)) as { ok: boolean; count?: number; error?: string };
   window.dispatchEvent(new CustomEvent('nista:counts-changed'));
+  const skippedNote = failedExpansions > 0 ? ` (${failedExpansions} skipped)` : '';
   return res?.ok
     ? {
         ok: true,
         count: res.count ?? resolvedItems.length,
         message: asZip
-          ? `Saved ${res.count ?? resolvedItems.length} items in Nista/${safeUser}/${zipName}`
-          : `Saved ${res.count ?? resolvedItems.length} separate files to Nista/${safeUser}/`,
+          ? `Saved ${res.count ?? resolvedItems.length} items in Nista/${zipCategory}/${zipName}${skippedNote}`
+          : `Saved ${res.count ?? resolvedItems.length} separate files to Nista/${skippedNote}`,
       }
     : { ok: false, count: 0, message: res?.error || 'Download failed.' };
 }
@@ -1365,9 +1478,39 @@ export async function fetchHighlightItemsByIds(
     if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError');
     const slice = ids.slice(i, i + chunkSize);
     const q = slice.map((id) => `reel_ids=${encodeURIComponent(id)}`).join('&');
-    const reelsJson = await igGetJson<{
+    let reelsJson: {
       reels?: Record<string, { id?: string; title?: string; items?: RawMediaNode[] }>;
-    }>(`https://www.instagram.com/api/v1/feed/reels_media/?${q}`, signal);
+    };
+    try {
+      reelsJson = await igGetJson<{
+        reels?: Record<string, { id?: string; title?: string; items?: RawMediaNode[] }>;
+      }>(`https://www.instagram.com/api/v1/feed/reels_media/?${q}`, signal);
+    } catch (err) {
+      if ((err as Error).name === 'AbortError') throw err;
+      // Fallback to POST /reels_media/ when deprecated GET returns HTTP 500
+      const params = new URLSearchParams();
+      for (const id of slice) params.append('reel_ids', id);
+      const postRes = await fetch('https://www.instagram.com/api/v1/feed/reels_media/', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          ...igHeaders(),
+          'content-type': 'application/x-www-form-urlencoded',
+        },
+        body: params.toString(),
+        signal,
+      });
+      if (!postRes.ok) {
+        throw new Error(`Instagram returned HTTP ${postRes.status} loading highlights.`);
+      }
+      const ct = (postRes.headers.get('content-type') || '').toLowerCase();
+      if (!ct.includes('json')) {
+        throw new Error('Instagram returned a non-JSON response loading highlights.');
+      }
+      reelsJson = (await postRes.json()) as {
+        reels?: Record<string, { id?: string; title?: string; items?: RawMediaNode[] }>;
+      };
+    }
 
     const reelsMap = reelsJson.reels || {};
     for (const hid of slice) {
@@ -1509,11 +1652,12 @@ export async function downloadSelectedHighlight(
         : { ok: false, count: 0, message: res.error || 'Highlight download failed.' };
     }
   }
+  const zipCategory = asZip ? buildStructuredPath('Highlights', username) : undefined;
   const zipName = `${safeUser}_${safeTitle}_${formatShortDate(Date.now())}.zip`;
   const res = (await safeSendBg({
     type: 'NISTA_DOWNLOAD_BATCH',
     items,
-    category: asZip ? buildStructuredPath('Highlights', username) : undefined,
+    category: zipCategory,
     reason: `Highlight: ${highlight.title}`,
     username,
     asZip,
@@ -1525,7 +1669,7 @@ export async function downloadSelectedHighlight(
         ok: true,
         count: res.count ?? items.length,
         message: asZip
-          ? `Saved "${highlight.title}" (${res.count ?? items.length} items) to Nista/${safeUser}/${zipName}`
+          ? `Saved "${highlight.title}" (${res.count ?? items.length} items) to Nista/${zipCategory}/${zipName}`
           : `Saved ${res.count ?? items.length} items from "${highlight.title}".`,
       }
     : { ok: false, count: 0, message: res?.error || 'Highlight download failed.' };
@@ -1571,6 +1715,10 @@ export async function fetchProfileFeedItems(
         throw new Error('Instagram rate-limited Reels requests (HTTP 429). Try again shortly.');
       }
       if (!res.ok) throw new Error(`Instagram returned HTTP ${res.status} loading Reels.`);
+      const ct = (res.headers.get('content-type') || '').toLowerCase();
+      if (!ct.includes('json')) {
+        throw new Error('Instagram returned a non-JSON response loading Reels.');
+      }
       const json = (await res.json()) as {
         items?: Array<{ media?: RawMediaNode }>;
         paging_info?: { max_id?: string; more_available?: boolean };
@@ -1804,10 +1952,11 @@ export async function runProfileDownload(
     stage: asZip ? `Zipping ${items.length} files…` : `Saving ${items.length} files…`,
     collected: items.length,
   });
+  const zipCategory = asZip ? buildStructuredPath('Profiles', info.username) : undefined;
   const batchRes = (await safeSendBg({
     type: 'NISTA_DOWNLOAD_BATCH',
     items,
-    category: asZip ? buildStructuredPath('Profiles', info.username) : undefined,
+    category: zipCategory,
     reason: `Profile ${action}`,
     username: info.username,
     asZip,
@@ -1823,8 +1972,8 @@ export async function runProfileDownload(
     ok: true,
     count: saved,
     message: asZip
-      ? `Saved ${saved} items inside Nista/${safeUser}/${zipName}`
-      : `Saved ${saved} items to Nista/${safeUser}/`,
+      ? `Saved ${saved} items inside Nista/${zipCategory}/${zipName}`
+      : `Saved ${saved} items to Nista/`,
   };
 }
 
@@ -1856,11 +2005,34 @@ export async function maybeAutoSavePassiveStory(
 
 export async function checkAutoSaveStoriesForUsers(
   settings: DownloadSettings,
-  options?: { force?: boolean; onUpdateLastChecked?: (nextMap: Record<string, number>) => void },
-): Promise<{ saved: number; checked: number; failed?: number; needsFolderPermission?: boolean }> {
-  const activeUsers = getTrackedUsersForAccount(settings, getActiveIgUserIdFromCookie());
+  options?: {
+    force?: boolean;
+    activeUserId?: string;
+    onUpdateLastChecked?: (nextMap: Record<string, number>) => void;
+  },
+): Promise<{
+  saved: number;
+  checked: number;
+  failed: number;
+  needsFolderPermission: boolean;
+  pendingPermissionCount: number;
+  skipReason?: 'disabled' | 'no_targets' | 'logged_out';
+  errors: Record<string, string>;
+}> {
+  const activeUsers = getTrackedUsersForAccount(
+    settings,
+    options?.activeUserId ?? getActiveIgUserIdFromCookie(),
+  );
   if (!settings.autoSaveStories || !activeUsers.length) {
-    return { saved: 0, checked: 0, failed: 0, needsFolderPermission: false };
+    return {
+      saved: 0,
+      checked: 0,
+      failed: 0,
+      needsFolderPermission: false,
+      pendingPermissionCount: 0,
+      skipReason: !settings.autoSaveStories ? 'disabled' : 'no_targets',
+      errors: {},
+    };
   }
   const usernames = activeUsers;
   const res = (await safeSendBg({
@@ -1873,15 +2045,26 @@ export async function checkAutoSaveStoriesForUsers(
     checked?: number;
     failed?: number;
     needsFolderPermission?: boolean;
+    pendingPermissionCount?: number;
+    skipReason?: 'disabled' | 'no_targets' | 'logged_out';
+    errors?: Record<string, string>;
+    error?: string;
   };
   if (res?.saved && res.saved > 0) {
     window.dispatchEvent(new CustomEvent('nista:counts-changed'));
   }
   window.dispatchEvent(new CustomEvent('nista:autosave-updated'));
+  const errors: Record<string, string> = { ...(res?.errors || {}) };
+  if (!res?.ok && res?.error && !Object.keys(errors).length) {
+    errors._general = res.error;
+  }
   return {
     saved: res?.saved ?? 0,
     checked: res?.checked ?? 0,
-    failed: res?.failed ?? 0,
+    failed: res?.failed ?? (!res?.ok ? 1 : 0),
     needsFolderPermission: Boolean(res?.needsFolderPermission),
+    pendingPermissionCount: res?.pendingPermissionCount ?? 0,
+    skipReason: res?.skipReason,
+    errors,
   };
 }
