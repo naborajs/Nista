@@ -21,6 +21,7 @@ import {
   getAutoSaveOverview,
   getStoryGqlTemplate,
   handlePassiveAutoSaveStory,
+  needsImmediateAutoSaveRecheck,
   runAutoSaveCheck,
   saveStoryGqlTemplate,
   saveWwwClaim,
@@ -634,6 +635,155 @@ async function reconcileScheduledStories(): Promise<void> {
 }
 
 export default defineBackground(() => {
+  let lastTabTriggeredAutoSaveAt = 0;
+  const TAB_AUTOSAVE_DEBOUNCE_MS = 45_000;
+
+  async function trySilentFolderWrite(
+    req: DownloadRequest,
+  ): Promise<{ ok: boolean; path?: string; reason?: 'no_folder' | 'no_permission' | 'error' }> {
+    let sawNoPermission = false;
+    try {
+      const tabs = await chrome.tabs.query({ url: 'https://www.instagram.com/*' });
+      const sorted = [...tabs].sort((a, b) => Number(Boolean(b.active)) - Number(Boolean(a.active)));
+      for (const tab of sorted) {
+        if (typeof tab.id !== 'number') continue;
+        try {
+          const res = (await chrome.tabs.sendMessage(tab.id, {
+            type: 'NISTA_WRITE_AUTOSAVE_TO_FOLDER',
+            item: {
+              url: req.url,
+              filename: req.filename,
+              category: req.category || 'Stories',
+              kind: req.mediaType === 'zip' ? 'video' : req.mediaType,
+              reason: req.reason,
+              username: req.username,
+            },
+          })) as { ok?: boolean; path?: string; reason?: 'no_folder' | 'no_permission' | 'error' } | undefined;
+          if (res?.ok) {
+            if (req.autoSave) {
+              await markStoryAutoSaved({
+                storyId: req.autoSave.storyId,
+                username: req.autoSave.username,
+                mediaType: req.autoSave.mediaType,
+                savedAt: Date.now(),
+              });
+              notifyIgTabs({ type: 'NISTA_AUTOSAVE_UPDATED' });
+            }
+            return { ok: true, path: res.path };
+          }
+          if (res?.reason === 'no_permission') {
+            sawNoPermission = true;
+            break;
+          }
+        } catch {
+          // Tab sleeping or not ready; try next
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return { ok: false, reason: sawNoPermission ? 'no_permission' : 'no_folder' };
+  }
+
+  const autoSaveDeps = {
+    downloadSingle: async (req: DownloadRequest) => {
+      // Prefer silent write to remembered Download Folder (bypasses Brave's Save As dialog!)
+      const silent = await trySilentFolderWrite(req);
+      if (silent.ok) return { ok: true, confirmed: true, path: silent.path };
+      if (silent.reason === 'no_permission') {
+        // Folder handle exists, permission expired after browser restart — do NOT spam Save As!
+        return {
+          ok: false,
+          needsFolderPermission: true,
+          error: 'Download folder permission expired after restart.',
+        };
+      }
+      const dlRes = await handleSingleDownload(req);
+      return { ...dlRes, confirmed: false };
+    },
+    downloadBatch: async (
+      items: BatchDownloadItem[],
+      category: string,
+      reason: string,
+      username: string,
+      asZip: boolean,
+      zipName: string,
+      autoSaveItems: AutoSaveMetaItem[],
+    ) => {
+      if (!asZip) {
+        const remainingItems: BatchDownloadItem[] = [];
+        const remainingMeta: AutoSaveMetaItem[] = [];
+        let savedSilently = 0;
+        let sawNoPermission = false;
+        for (let i = 0; i < items.length; i += 1) {
+          const it = items[i]!;
+          const silent = await trySilentFolderWrite({
+            url: it.url,
+            filename: it.filename,
+            category: it.subfolder ? `${category}/${it.subfolder}` : category,
+            reason,
+            mediaType: it.kind,
+            username,
+            autoSave: autoSaveItems[i],
+          });
+          if (silent.ok) {
+            savedSilently += 1;
+          } else if (silent.reason === 'no_permission') {
+            sawNoPermission = true;
+            break;
+          } else {
+            remainingItems.push(it);
+            if (autoSaveItems[i]) remainingMeta.push(autoSaveItems[i]!);
+          }
+        }
+        if (sawNoPermission) {
+          return {
+            ok: false,
+            needsFolderPermission: true,
+            count: savedSilently,
+            error: 'Download folder permission expired after restart.',
+          };
+        }
+        if (remainingItems.length === 0) {
+          return { ok: true, confirmed: true, count: savedSilently };
+        }
+        const restRes = await handleBatchDownload(
+          remainingItems,
+          category,
+          reason,
+          username,
+          false,
+          zipName,
+          remainingMeta,
+        );
+        return {
+          ...restRes,
+          count: savedSilently + (restRes.count ?? 0),
+          confirmed: false,
+        };
+      }
+      const zipRes = await handleBatchDownload(items, category, reason, username, asZip, zipName, autoSaveItems);
+      return { ...zipRes, confirmed: false };
+    },
+  };
+
+  const triggerDebouncedBootAutoSave = (reason: 'startup' | 'tab') => {
+    const now = Date.now();
+    if (reason === 'tab' && now - lastTabTriggeredAutoSaveAt < TAB_AUTOSAVE_DEBOUNCE_MS) return;
+    lastTabTriggeredAutoSaveAt = now;
+    void runAutoSaveCheck(autoSaveDeps, { force: reason === 'startup' })
+      .then((r) => {
+        if (r.saved > 0) notifyIgTabs({ type: 'NISTA_AUTOSAVE_UPDATED' });
+        if (r.needsFolderPermission) {
+          notifyIgTabs({
+            type: 'NISTA_AUTOSAVE_NEEDS_PERMISSION',
+            pendingCount: r.pendingPermissionCount,
+          });
+        }
+      })
+      .catch(() => {});
+  };
+
   const initSync = async () => {
     try {
       const settings = await loadSettings();
@@ -648,12 +798,17 @@ export default defineBackground(() => {
         chrome.alarms.create(AUTOSAVE_ALARM_NAME, { periodInMinutes: 10 });
       }
       await sendAnonymousHeartbeatIfDue(chrome.runtime.getManifest().version).catch(() => {});
+      // Check immediately on worker startup / PC boot if today's stories are saved
+      triggerDebouncedBootAutoSave('startup');
     } catch {
       // Never let startup errors surface as uncaught rejections in the MV3 worker
     }
   };
 
   void initSync();
+  chrome.runtime.onStartup?.addListener(() => {
+    void initSync();
+  });
 
   chrome.downloads?.onChanged?.addListener((delta) => {
     const entry = pendingDownloads.get(delta.id);
@@ -674,6 +829,7 @@ export default defineBackground(() => {
           { lastResult: 'error', lastError: hint },
           // Avoid immediately spamming another Save As dialog when user clicked Cancel
           isUserCancel,
+          entry.ownerUserId,
         ).then(() => notifyIgTabs({ type: 'NISTA_AUTOSAVE_UPDATED' }));
       }
       return;
@@ -694,6 +850,7 @@ export default defineBackground(() => {
         if (autoSave) confirmedItems.push(autoSave);
         if (Array.isArray(autoSaveItems)) confirmedItems.push(...autoSaveItems);
         if (confirmedItems.length > 0) {
+          const usersUpdated = new Set<string>();
           for (const asItem of confirmedItems) {
             await markStoryAutoSaved({
               storyId: asItem.storyId,
@@ -701,6 +858,15 @@ export default defineBackground(() => {
               mediaType: asItem.mediaType,
               savedAt: Date.now(),
             });
+            usersUpdated.add(asItem.username);
+          }
+          for (const u of usersUpdated) {
+            await updateAutoSaveAccountStatus(
+              u,
+              { lastResult: 'saved', lastSavedAt: Date.now(), lastError: undefined },
+              true,
+              entry.ownerUserId,
+            );
           }
           notifyIgTabs({ type: 'NISTA_AUTOSAVE_UPDATED' });
         }
@@ -750,88 +916,17 @@ export default defineBackground(() => {
 
   checkActiveTabCapture();
 
-  async function trySilentFolderWrite(req: DownloadRequest): Promise<{ ok: boolean; path?: string }> {
-    try {
-      const tabs = await chrome.tabs.query({ url: 'https://www.instagram.com/*' });
-      const sorted = [...tabs].sort((a, b) => Number(Boolean(b.active)) - Number(Boolean(a.active)));
-      for (const tab of sorted) {
-        if (typeof tab.id !== 'number') continue;
-        try {
-          const res = (await chrome.tabs.sendMessage(tab.id, {
-            type: 'NISTA_WRITE_AUTOSAVE_TO_FOLDER',
-            item: {
-              url: req.url,
-              filename: req.filename,
-              category: req.category || 'Stories',
-              kind: req.mediaType === 'zip' ? 'video' : req.mediaType,
-              reason: req.reason,
-              username: req.username,
-            },
-          })) as { ok?: boolean; path?: string } | undefined;
-          if (res?.ok) {
-            if (req.autoSave) {
-              await markStoryAutoSaved({
-                storyId: req.autoSave.storyId,
-                username: req.autoSave.username,
-                mediaType: req.autoSave.mediaType,
-                savedAt: Date.now(),
-              });
-              notifyIgTabs({ type: 'NISTA_AUTOSAVE_UPDATED' });
-            }
-            return { ok: true, path: res.path };
-          }
-        } catch {
-          // Tab sleeping or not ready; try next
-        }
-      }
-    } catch {
-      // ignore
-    }
-    return { ok: false };
-  }
-
-  const autoSaveDeps = {
-    downloadSingle: async (req: DownloadRequest) => {
-      // Prefer silent write to remembered Download Folder (bypasses Brave's Save As dialog!)
-      const silent = await trySilentFolderWrite(req);
-      if (silent.ok) return { ok: true, path: silent.path };
-      return handleSingleDownload(req);
-    },
-    downloadBatch: async (
-      items: BatchDownloadItem[],
-      category: string,
-      reason: string,
-      username: string,
-      asZip: boolean,
-      zipName: string,
-      autoSaveItems: AutoSaveMetaItem[],
-    ) => {
-      if (!asZip) {
-        let saved = 0;
-        for (let i = 0; i < items.length; i += 1) {
-          const it = items[i]!;
-          const silent = await trySilentFolderWrite({
-            url: it.url,
-            filename: it.filename,
-            category: it.subfolder ? `${category}/${it.subfolder}` : category,
-            reason,
-            mediaType: it.kind,
-            username,
-            autoSave: autoSaveItems[i],
-          });
-          if (silent.ok) saved += 1;
-        }
-        if (saved === items.length) return { ok: true, count: saved };
-      }
-      return handleBatchDownload(items, category, reason, username, asZip, zipName, autoSaveItems);
-    },
-  };
-
   chrome.alarms?.onAlarm?.addListener((alarm) => {
     if (alarm.name === AUTOSAVE_ALARM_NAME) {
       void runAutoSaveCheck(autoSaveDeps)
         .then((r) => {
           if (r.saved > 0) notifyIgTabs({ type: 'NISTA_AUTOSAVE_UPDATED' });
+          if (r.needsFolderPermission) {
+            notifyIgTabs({
+              type: 'NISTA_AUTOSAVE_NEEDS_PERMISSION',
+              pendingCount: r.pendingPermissionCount,
+            });
+          }
         })
         .catch(() => {});
     } else if (alarm.name.startsWith(STORY_ALARM_PREFIX)) {
@@ -860,6 +955,9 @@ export default defineBackground(() => {
     if (tab.active && (changeInfo.url || changeInfo.status === 'complete')) {
       void applyToolbarPresenceForUrl(changeInfo.url || tab.url).catch(() => {});
       checkActiveTabCapture();
+    }
+    if (changeInfo.status === 'complete' && isInstagramTabUrl(tab.url)) {
+      triggerDebouncedBootAutoSave('tab');
     }
   });
 
@@ -1177,12 +1275,23 @@ export default defineBackground(() => {
           case 'NISTA_SAVE_STORY_GQL_TEMPLATE': {
             const prev = await getStoryGqlTemplate();
             const isNewDoc = !prev || prev.docId !== msg.template.docId;
+            const tokensChanged =
+              !prev ||
+              prev.extraFields?.fb_dtsg !== msg.template.extraFields?.fb_dtsg ||
+              prev.extraFields?.lsd !== msg.template.extraFields?.lsd ||
+              prev.extraFields?.__rev !== msg.template.extraFields?.__rev;
             await saveStoryGqlTemplate(msg.template);
-            sendResponse({ ok: true, isNewDoc });
-            if (isNewDoc) {
-              // Immediately check all tracked accounts (followed & unfollowed) once a fresh live doc_id is learned
+            sendResponse({ ok: true, isNewDoc, tokensChanged });
+            if (isNewDoc || (tokensChanged && (await needsImmediateAutoSaveRecheck()))) {
+              // Immediately re-check tracked accounts once a fresh live doc_id or fb_dtsg/lsd is captured!
               void runAutoSaveCheck(autoSaveDeps, { force: true }).then((r) => {
                 if (r.saved > 0) notifyIgTabs({ type: 'NISTA_AUTOSAVE_UPDATED' });
+                if (r.needsFolderPermission) {
+                  notifyIgTabs({
+                    type: 'NISTA_AUTOSAVE_NEEDS_PERMISSION',
+                    pendingCount: r.pendingPermissionCount,
+                  });
+                }
               });
             }
             return;
@@ -1198,6 +1307,12 @@ export default defineBackground(() => {
               force: msg.force,
             });
             if (result.saved > 0) notifyIgTabs({ type: 'NISTA_AUTOSAVE_UPDATED' });
+            if (result.needsFolderPermission) {
+              notifyIgTabs({
+                type: 'NISTA_AUTOSAVE_NEEDS_PERMISSION',
+                pendingCount: result.pendingPermissionCount,
+              });
+            }
             const overview = await getAutoSaveOverview();
             sendResponse({ ok: true, ...result, savedRecords: overview.saved });
             return;
