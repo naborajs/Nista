@@ -82,7 +82,7 @@ export function isOutgoingStoryLikeHttp(
   url: string,
   bodyText: string,
 ): { isLike: boolean; mediaId?: string } {
-  const friendly = extractGqlFriendlyName(bodyText);
+  const friendly = extractGqlFriendlyName(bodyText) || extractGqlFriendlyName(url);
   const mediaMatch =
     url.match(/\/media\/([0-9]+)\/like/) ||
     bodyText.match(/"media_id"\s*:\s*"?([0-9]{6,})"?/) ||
