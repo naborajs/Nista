@@ -24,8 +24,10 @@ import { safeSendBg } from '../shared/runtime';
 import {
   acquireBulkDownloadDirectory,
   clearRememberedFolder,
-  getRememberedFolderName,
+  getRememberedFolderStatus,
   isDirectoryPickerSupported,
+  regrantRememberedFolderPermission,
+  type FolderPermissionState,
 } from '../features/folder-writer';
 import { checkAutoSaveStoriesForUsers } from '../features/profile-downloader';
 import { clearStoryViewers } from '../storage/db';
@@ -93,10 +95,19 @@ export const SettingsPanel: React.FC<Props> = ({
   const [checkingStories, setCheckingStories] = useState(false);
   const [statusLine, setStatusLine] = useState<string | null>(null);
   const [savedFolder, setSavedFolder] = useState<string | null>(null);
+  const [folderPerm, setFolderPerm] = useState<FolderPermissionState>('none');
   const [autoStatuses, setAutoStatuses] = useState<Record<string, AutoSaveAccountStatus>>({});
   const [autoSavedRows, setAutoSavedRows] = useState<AutoSavedStoryRecord[]>([]);
   const canPickFolder = isDirectoryPickerSupported();
   const counts = countActiveFeatures(settings);
+
+  const loadFolderStatus = () => {
+    if (!canPickFolder) return;
+    void getRememberedFolderStatus().then((st) => {
+      setSavedFolder(st.name);
+      setFolderPerm(st.permission);
+    });
+  };
 
   const loadAutoSaveStatus = () => {
     void safeSendBg<{
@@ -112,9 +123,12 @@ export const SettingsPanel: React.FC<Props> = ({
   };
 
   useEffect(() => {
-    if (canPickFolder) void getRememberedFolderName().then(setSavedFolder);
+    loadFolderStatus();
     loadAutoSaveStatus();
-    const onUpdated = () => loadAutoSaveStatus();
+    const onUpdated = () => {
+      loadFolderStatus();
+      loadAutoSaveStatus();
+    };
     window.addEventListener('nista:autosave-updated', onUpdated);
     return () => window.removeEventListener('nista:autosave-updated', onUpdated);
   }, [canPickFolder]);
@@ -408,13 +422,50 @@ export const SettingsPanel: React.FC<Props> = ({
                             <span className="nista-help-tip">Pick one folder once (e.g. Downloads/Nista) for 100% silent Auto-Save & bulk downloads — bypasses Brave's "Ask where to save each file" dialog. Subfolders: Stories/@user/AutoSaved/, Posts/@user/, Reels/@user/, Highlights/@user/.</span>
                           </span>
                         </div>
-                        <div className="nista-muted" style={{ fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {savedFolder ? `${savedFolder}/ (silent auto-save active)` : 'Downloads/Nista/ — choose folder for silent auto-save'}
+                        <div
+                          className="nista-muted"
+                          style={{
+                            fontSize: 11,
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                            color:
+                              savedFolder && folderPerm !== 'granted'
+                                ? 'var(--n-danger)'
+                                : undefined,
+                          }}
+                        >
+                          {savedFolder
+                            ? folderPerm === 'granted'
+                              ? `${savedFolder}/ (silent auto-save active)`
+                              : `${savedFolder}/ — click ALLOW to resume silent auto-save after restart`
+                            : 'Downloads/Nista/ — choose folder for silent auto-save'}
                         </div>
                       </div>
                     </div>
                     {canPickFolder && (
                       <div style={{ display: 'inline-flex', gap: 6, flexShrink: 0 }}>
+                        {savedFolder && folderPerm !== 'granted' && (
+                          <button
+                            type="button"
+                            className="nista-btn primary"
+                            onClick={async () => {
+                              const res = await regrantRememberedFolderPermission();
+                              if (res.status === 'granted') {
+                                setSavedFolder(res.handle.name);
+                                setFolderPerm('granted');
+                                setStatusLine(`Folder "${res.handle.name}/" unlocked — checking today's stories…`);
+                                const run = await checkAutoSaveStoriesForUsers(settings.downloads, { force: true });
+                                loadAutoSaveStatus();
+                                setStatusLine(
+                                  `Folder "${res.handle.name}/" active · checked ${run.checked} · saved ${run.saved} new.`,
+                                );
+                              }
+                            }}
+                          >
+                            ALLOW
+                          </button>
+                        )}
                         <button
                           type="button"
                           className="nista-btn"
@@ -422,6 +473,7 @@ export const SettingsPanel: React.FC<Props> = ({
                             const res = await acquireBulkDownloadDirectory({ forcePick: true });
                             if (res.status === 'granted') {
                               setSavedFolder(res.handle.name);
+                              setFolderPerm('granted');
                               setStatusLine(`Download folder set to "${res.handle.name}/".`);
                             }
                           }}
@@ -435,6 +487,7 @@ export const SettingsPanel: React.FC<Props> = ({
                             onClick={async () => {
                               await clearRememberedFolder();
                               setSavedFolder(null);
+                              setFolderPerm('none');
                               setStatusLine('Reset to default Downloads/Nista/.');
                             }}
                           >
@@ -533,11 +586,12 @@ export const SettingsPanel: React.FC<Props> = ({
                   return (
                     <>
                       <div className="nista-muted" style={{ fontSize: 10.5, marginBottom: 6 }}>
+                        Checks automatically on Instagram open (saved today?) ·{' '}
                         {activeOwnerId
-                          ? `Separate list for active account (ID ${activeOwnerId})`
-                          : 'Active account tracked list'}
+                          ? `list for ID ${activeOwnerId}`
+                          : 'active account list'}
                         {other.accountCount > 0
-                          ? ` · ${other.accountCount} other account${other.accountCount > 1 ? 's' : ''} have their own list`
+                          ? ` · ${other.accountCount} other account${other.accountCount > 1 ? 's' : ''} isolated`
                           : ''}
                       </div>
                       <div style={{ display: 'flex', gap: 6 }}>
@@ -585,7 +639,12 @@ export const SettingsPanel: React.FC<Props> = ({
                             const key = normalizeUsername(u);
                             const stKey = getAutoSaveStatusKey(key, activeOwnerId);
                             const st = autoStatuses[stKey] || autoStatuses[key];
-                            const line = formatAutoSaveStatusLine(st, autoSavedRows, key);
+                            const line = formatAutoSaveStatusLine(
+                              st,
+                              autoSavedRows,
+                              key,
+                              settings.ux.timeZone,
+                            );
                             return (
                               <div
                                 key={u}
@@ -606,7 +665,10 @@ export const SettingsPanel: React.FC<Props> = ({
                                   <div
                                     style={{
                                       fontSize: 10,
-                                      color: st?.lastResult === 'error' ? 'var(--n-danger)' : 'var(--n-muted)',
+                                      color:
+                                        st?.lastResult === 'error' || st?.lastResult === 'needs_permission'
+                                          ? 'var(--n-danger)'
+                                          : 'var(--n-muted)',
                                     }}
                                   >
                                     {line}
