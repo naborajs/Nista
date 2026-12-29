@@ -37,7 +37,7 @@ const QuickSwitchRow: React.FC<{
   checked: boolean;
   onToggle: () => void;
 }> = ({ icon, label, badge, checked, onToggle }) => (
-  <button type="button" className="nista-menu-toggle-row" onClick={onToggle}>
+  <button type="button" className="nista-menu-toggle-row" aria-pressed={checked} onClick={onToggle}>
     <span className="nista-menu-item-left">
       {icon}
       <span>{label}</span>
@@ -213,7 +213,7 @@ export const HamburgerMenu: React.FC<Props> = ({
         />
         <QuickSwitchRow
           icon={<EyeOff size={15} />}
-          label="Panic Blur"
+          label="Blur Mode"
           checked={settings.focus.panicBlur}
           onToggle={() => onUpdate({ focus: { panicBlur: !settings.focus.panicBlur } })}
         />
