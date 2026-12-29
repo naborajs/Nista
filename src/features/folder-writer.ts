@@ -87,6 +87,51 @@ export async function getRememberedFolderName(): Promise<string | null> {
   return h?.name ?? null;
 }
 
+export type FolderPermissionState = 'granted' | 'prompt' | 'denied' | 'none';
+
+/**
+ * Inspect the saved folder handle and its current readwrite permission without
+ * triggering any browser prompt. Note: Chromium resets handle permissions to
+ * 'prompt' on every browser restart.
+ */
+export async function getRememberedFolderStatus(): Promise<{
+  name: string | null;
+  permission: FolderPermissionState;
+}> {
+  if (!isDirectoryPickerSupported()) return { name: null, permission: 'none' };
+  const h = (await readSavedHandle()) as PermHandle | null;
+  if (!h) return { name: null, permission: 'none' };
+  try {
+    const perm = (await h.queryPermission?.({ mode: 'readwrite' })) ?? 'prompt';
+    return { name: h.name, permission: perm };
+  } catch {
+    return { name: h.name, permission: 'prompt' };
+  }
+}
+
+/**
+ * Must be called inside a user click gesture to re-authorize the remembered
+ * download folder after a browser restart without forcing the user to browse again.
+ */
+export async function regrantRememberedFolderPermission(): Promise<AcquireDirResult> {
+  if (!isDirectoryPickerSupported()) return { status: 'unsupported' };
+  const existing = (await readSavedHandle()) as PermHandle | null;
+  if (existing) {
+    try {
+      let perm = await existing.queryPermission?.({ mode: 'readwrite' }).catch(() => 'prompt' as const);
+      if (perm !== 'granted') {
+        perm = await existing.requestPermission?.({ mode: 'readwrite' }).catch(() => 'denied' as const);
+      }
+      if (perm === 'granted') {
+        return { status: 'granted', handle: existing };
+      }
+    } catch {
+      // fall through to picker
+    }
+  }
+  return acquireBulkDownloadDirectory({ forcePick: true });
+}
+
 export async function clearRememberedFolder(): Promise<void> {
   cachedHandle = null;
   const db = await openFsDb();
