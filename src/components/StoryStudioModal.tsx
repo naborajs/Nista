@@ -320,7 +320,7 @@ async function renderDraftTo9x16DataUrl(draft: StoryDraft): Promise<string> {
     ctx.fillText(label, px + pw / 2, py + 1);
   }
 
-  return canvas.toDataURL('image/jpeg', 0.98);
+  return canvas.toDataURL('image/jpeg', 0.92);
 }
 
 export const StoryStudioModal: React.FC<Props> = ({ onClose, onToast }) => {
@@ -368,6 +368,17 @@ export const StoryStudioModal: React.FC<Props> = ({ onClose, onToast }) => {
       }
     };
   }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !publishing) {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [publishing, onClose]);
 
   const addFiles = (fileList: FileList | File[]) => {
     const incoming = Array.from(fileList).filter(
@@ -469,7 +480,7 @@ export const StoryStudioModal: React.FC<Props> = ({ onClose, onToast }) => {
     if (scheduleEnabled) {
       const parsed = Date.parse(scheduleValue);
       if (Number.isNaN(parsed) || parsed <= Date.now() + 15_000) {
-        setStatusError('Pick a future date and time (at least 1 minute from now).');
+        setStatusError('Pick a future date and time.');
         return;
       }
       scheduledMs = parsed;
@@ -587,8 +598,9 @@ export const StoryStudioModal: React.FC<Props> = ({ onClose, onToast }) => {
           height: 'min(86vh, 780px)',
           borderRadius: 10,
           display: 'grid',
-          gridTemplateColumns: '248px 1fr 276px',
+          gridTemplateColumns: 'minmax(196px, 240px) minmax(240px, 1fr) minmax(210px, 268px)',
           overflow: 'hidden',
+          overflowX: 'auto',
         }}
         onClick={(e) => e.stopPropagation()}
       >
@@ -619,6 +631,7 @@ export const StoryStudioModal: React.FC<Props> = ({ onClose, onToast }) => {
               onClick={onClose}
               disabled={publishing}
               title="Close"
+              aria-label="Close Story Studio"
             >
               <X size={14} />
             </button>
@@ -811,8 +824,20 @@ export const StoryStudioModal: React.FC<Props> = ({ onClose, onToast }) => {
                         {formatCompactDate(item.scheduledAt)}
                       </div>
                       {item.error && (
-                        <div style={{ fontSize: 9.5, color: 'var(--n-danger)', marginTop: 2 }}>
-                          {item.error.slice(0, 60)}
+                        <div
+                          title={item.error}
+                          style={{
+                            fontSize: 9.5,
+                            color: 'var(--n-danger)',
+                            marginTop: 2,
+                            wordBreak: 'break-word',
+                            display: '-webkit-box',
+                            WebkitLineClamp: 3,
+                            WebkitBoxOrient: 'vertical',
+                            overflow: 'hidden',
+                          }}
+                        >
+                          {item.error}
                         </div>
                       )}
                       <div style={{ display: 'flex', gap: 4, marginTop: 4 }}>
@@ -956,7 +981,12 @@ export const StoryStudioModal: React.FC<Props> = ({ onClose, onToast }) => {
                   alt={activeDraft.file.name}
                   onLoad={(e) => {
                     const colors = extractGradientFromImage(e.currentTarget);
-                    updateActive({ autoColors: colors });
+                    if (
+                      colors[0] !== activeDraft.autoColors[0] ||
+                      colors[1] !== activeDraft.autoColors[1]
+                    ) {
+                      updateActive({ autoColors: colors });
+                    }
                   }}
                   style={{ width: '100%', height: '100%', objectFit: activeDraft.fitMode }}
                 />
