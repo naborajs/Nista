@@ -71,11 +71,16 @@ function getDmRecipientName(): string | undefined {
   const headings = Array.from(document.querySelectorAll('main header h1, main header h2, main header span, div[role="main"] span'));
   for (const el of headings) {
     if (!(el instanceof HTMLElement)) continue;
-    if (el.closest('#nista-shadow-root-host')) continue;
+    if (el.closest('#nista-shadow-root-host, #nista-dm-header-controls')) continue;
     const r = el.getBoundingClientRect();
     if (r.top < 0 || r.top > 90 || r.left < 300) continue;
     const txt = (el.textContent || '').trim();
-    if (txt.length >= 2 && txt.length <= 42 && !/messages|requests|active/i.test(txt)) {
+    if (
+      txt.length >= 2 &&
+      txt.length <= 42 &&
+      !/^(messages|requests|active|search|new message|notes?|your note|chats?|general|primary)$/i.test(txt) &&
+      !/messages|requests|active/i.test(txt)
+    ) {
       return txt;
     }
   }
@@ -898,6 +903,10 @@ function injectAddStoryTrayButton(callbacks: OverlayCallbacks): void {
 
   if (location.pathname !== '/') {
     document.getElementById(ADD_STORY_WRAP_ID)?.remove();
+    const rowHost = document.getElementById('nista-add-story-tray-row');
+    if (rowHost && rowHost.children.length === 0) {
+      rowHost.remove();
+    }
     return;
   }
 
@@ -1130,10 +1139,14 @@ export function bindProfileZoom(settings: NistaSettings, callbacks: OverlayCallb
   }
 
   const normalized = username.toLowerCase();
+  const activeOwnerId = getActiveIgUserIdFromCookie();
   const isAutoSaved = getTrackedUsersForAccount(
     settings.downloads,
-    getActiveIgUserIdFromCookie(),
+    activeOwnerId,
   ).includes(normalized);
+  const autoSaveTitle = isAutoSaved
+    ? `Auto-saving @${normalized}'s stories silently${activeOwnerId ? ` (account ID ${activeOwnerId})` : ''}. Click to stop.`
+    : `Auto-save @${normalized}'s stories silently${activeOwnerId ? ` (account ID ${activeOwnerId})` : ''}.`;
 
   // Keep auto-save pill state synced even if already mounted
   if (existingStrip && existingStrip.getAttribute('data-username') === username) {
@@ -1142,6 +1155,7 @@ export function bindProfileZoom(settings: NistaSettings, callbacks: OverlayCallb
       toggleBtn.classList.toggle('is-on', isAutoSaved);
       toggleBtn.textContent = isAutoSaved ? 'Auto-save ON' : 'Auto-save stories';
       toggleBtn.setAttribute('aria-pressed', isAutoSaved ? 'true' : 'false');
+      toggleBtn.title = autoSaveTitle;
     }
   }
 
@@ -1193,6 +1207,7 @@ export function bindProfileZoom(settings: NistaSettings, callbacks: OverlayCallb
     autoBtn.className = `nista-profile-pill-btn${isAutoSaved ? ' is-on' : ''}`;
     autoBtn.textContent = isAutoSaved ? 'Auto-save ON' : 'Auto-save stories';
     autoBtn.setAttribute('aria-pressed', isAutoSaved ? 'true' : 'false');
+    autoBtn.title = autoSaveTitle;
     autoBtn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -1200,6 +1215,9 @@ export function bindProfileZoom(settings: NistaSettings, callbacks: OverlayCallb
       autoBtn.classList.toggle('is-on', nextState);
       autoBtn.textContent = nextState ? 'Auto-save ON' : 'Auto-save stories';
       autoBtn.setAttribute('aria-pressed', nextState ? 'true' : 'false');
+      autoBtn.title = nextState
+        ? `Auto-saving @${normalized}'s stories silently${activeOwnerId ? ` (account ID ${activeOwnerId})` : ''}. Click to stop.`
+        : `Auto-save @${normalized}'s stories silently${activeOwnerId ? ` (account ID ${activeOwnerId})` : ''}.`;
       window.dispatchEvent(
         new CustomEvent('nista:toggle-autosave-user', {
           detail: { username: normalized, enabled: nextState },
@@ -1417,7 +1435,7 @@ export async function renderDeletedMessagesBanner(settings: NistaSettings): Prom
     const content = m.text || (m.mediaUrl ? `[${m.type}] media preserved` : `[${m.type}]`);
     card.innerHTML = `<div style="font-weight:500;color:#fff;word-break:break-word;"></div><div style="font-size:10px;opacity:0.65;margin-top:3px;"></div>`;
     (card.children[0] as HTMLElement).textContent = content;
-    (card.children[1] as HTMLElement).textContent = `${formatCompactDate(m.timestamp, settings.ux.exactDate24h)} · Unsent`;
+    (card.children[1] as HTMLElement).textContent = `${formatCompactDate(m.timestamp, settings.ux.exactDate24h, settings.ux.timeZone)} · Unsent`;
     wrap.appendChild(card);
   }
 
