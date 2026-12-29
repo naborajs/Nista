@@ -98,21 +98,37 @@ function pickBestProfilePic(rec: JsonRecord): string | undefined {
   );
 }
 
+function asHttpUrl(v: unknown): string | undefined {
+  return typeof v === 'string' && /^https?:\/\//i.test(v) ? v : undefined;
+}
+
 function pickBestVideo(versions: unknown): { url: string; width?: number; height?: number } | null {
   if (!Array.isArray(versions)) return null;
   let best: { url: string; width?: number; height?: number; score: number } | null = null;
   for (const item of versions) {
     const v = asRecord(item);
-    const url = asString(v?.url);
+    const url = asHttpUrl(v?.url) || asHttpUrl(v?.src);
     if (!url) continue;
-    const width = asNumber(v?.width) ?? 0;
-    const height = asNumber(v?.height) ?? 0;
+    const width = asNumber(v?.width) ?? asNumber(v?.config_width) ?? 0;
+    const height = asNumber(v?.height) ?? asNumber(v?.config_height) ?? 0;
     const score = width * height || 1;
     if (!best || score > best.score || (score === best.score && width > (best.width ?? 0))) {
       best = { url, width: width || undefined, height: height || undefined, score };
     }
   }
   return best ? { url: best.url, width: best.width, height: best.height } : null;
+}
+
+function pickBestVideoFromNode(node: JsonRecord): { url: string; width?: number; height?: number } | null {
+  const fromVersions = pickBestVideo(node.video_versions);
+  if (fromVersions) return fromVersions;
+  const fromResources = pickBestVideo(node.video_resources);
+  if (fromResources) return fromResources;
+  const directUrl =
+    asHttpUrl(node.playable_url_quality_hd) ||
+    asHttpUrl(node.playable_url) ||
+    asHttpUrl(node.video_url);
+  return directUrl ? { url: directUrl } : null;
 }
 
 function extractAudioUrl(node: JsonRecord): string | undefined {
@@ -168,9 +184,12 @@ function parseMediaNode(node: JsonRecord): MediaMeta | null {
   const hasMediaShape =
     Boolean(node.image_versions2) ||
     Boolean(node.video_versions) ||
+    Boolean(node.video_resources) ||
     Boolean(node.display_resources) ||
     Boolean(node.display_url) ||
     Boolean(node.video_url) ||
+    Boolean(node.playable_url) ||
+    Boolean(node.playable_url_quality_hd) ||
     Array.isArray(node.carousel_media) ||
     Array.isArray(sidecarEdges);
 
@@ -178,7 +197,11 @@ function parseMediaNode(node: JsonRecord): MediaMeta | null {
 
   const user = asRecord(node.user) || asRecord(node.owner);
   const username = asString(user?.username);
-  const userId = asString(user?.pk) || (typeof user?.pk === 'number' ? String(user.pk) : undefined);
+  const userId =
+    asString(user?.pk) ||
+    (typeof user?.pk === 'number' ? String(user.pk) : undefined) ||
+    asString(user?.id) ||
+    (typeof user?.id === 'number' ? String(user.id) : undefined);
   const hdProfilePicUrl = user ? pickBestProfilePic(user) : undefined;
 
   const takenAt = toEpochMs(node.taken_at) || toEpochMs(node.taken_at_timestamp);
@@ -189,9 +212,7 @@ function parseMediaNode(node: JsonRecord): MediaMeta | null {
     : undefined;
   const caption = asString(captionRec?.text) || gqlCaptionText;
   const image = pickBestCandidate(node.image_versions2) || pickBestGraphqlDisplay(node);
-  const video =
-    pickBestVideo(node.video_versions) ||
-    (asString(node.video_url) ? { url: asString(node.video_url)! } : null);
+  const video = pickBestVideoFromNode(node);
   const audioUrl = extractAudioUrl(node);
   const hasAudio = Boolean(node.has_audio) || Boolean(audioUrl) || hasStoryMusicSticker(node);
 
@@ -204,9 +225,7 @@ function parseMediaNode(node: JsonRecord): MediaMeta | null {
       const ci = asRecord(rawItem);
       if (!ci) return;
       const cImg = pickBestCandidate(ci.image_versions2) || pickBestGraphqlDisplay(ci);
-      const cVid =
-        pickBestVideo(ci.video_versions) ||
-        (asString(ci.video_url) ? { url: asString(ci.video_url)! } : null);
+      const cVid = pickBestVideoFromNode(ci);
       if (cVid) {
         carouselItems.push({
           id: `${code || pk}_${idx}`,
@@ -230,9 +249,7 @@ function parseMediaNode(node: JsonRecord): MediaMeta | null {
       const ci = asRecord(asRecord(rawEdge)?.node);
       if (!ci) return;
       const cImg = pickBestCandidate(ci.image_versions2) || pickBestGraphqlDisplay(ci);
-      const cVid =
-        pickBestVideo(ci.video_versions) ||
-        (asString(ci.video_url) ? { url: asString(ci.video_url)! } : null);
+      const cVid = pickBestVideoFromNode(ci);
       if (cVid) {
         carouselItems.push({
           id: `${code || pk}_${idx}`,
@@ -337,19 +354,20 @@ function parseDmItem(item: JsonRecord, threadId: string, source: 'api' | 'websoc
 
 export function harvestJsonPayload(url: string, jsonText: string): void {
   if (!jsonText || jsonText.length < 20 || jsonText.length > 5_000_000) return;
+  const cleanedText = jsonText.replace(/^\s*for\s*\(\s*;\s*;\s*\)\s*;\s*/, '').trim();
   let root: unknown;
   try {
-    root = JSON.parse(jsonText);
+    root = JSON.parse(cleanedText);
   } catch {
     return;
   }
 
   try {
-    const mediaBatch: MediaMeta[] = [];
+    const mediaMap = new Map<string, MediaMeta>();
     const dmBatch: VaultMessage[] = [];
     const deletedByThread = new Map<string, string[]>();
-    const storyHints: StoryHistoryEntry[] = [];
-    const seenKeys = new Set<string>();
+    const storyHintMap = new Map<string, StoryHistoryEntry>();
+    const seenProfileKeys = new Set<string>();
     const seenDmIds = new Set<string>();
 
     const queue: Array<{
@@ -357,6 +375,7 @@ export function harvestJsonPayload(url: string, jsonText: string): void {
       threadId?: string;
       reelUser?: { username?: string; userId?: string };
       inStoryReel?: boolean;
+      inHighlightReel?: boolean;
       depth: number;
     }> = [
       { node: root, depth: 0 },
@@ -377,6 +396,7 @@ export function harvestJsonPayload(url: string, jsonText: string): void {
               threadId: current.threadId,
               reelUser: current.reelUser,
               inStoryReel: current.inStoryReel,
+              inHighlightReel: current.inHighlightReel,
               depth: current.depth + 1,
             });
           }
@@ -391,19 +411,25 @@ export function harvestJsonPayload(url: string, jsonText: string): void {
       if (rec.username && (rec.hd_profile_pic_versions || rec.hd_profile_pic_url_info || rec.profile_pic_url_hd || rec.profile_pic_url)) {
         const uname = asString(rec.username);
         const pfp = pickBestProfilePic(rec);
-        if (uname && pfp && !seenKeys.has(`pfp_${uname}`)) {
-          seenKeys.add(`pfp_${uname}`);
-          mediaBatch.push({
-            key: `profile_${uname.toLowerCase()}`,
-            username: uname.toLowerCase(),
-            hdProfilePicUrl: pfp,
-            carouselItems: [],
-            updatedAt: Date.now(),
-          });
+        if (uname && pfp && !seenProfileKeys.has(`pfp_${uname}`)) {
+          seenProfileKeys.add(`pfp_${uname}`);
+          const pKey = `profile_${uname.toLowerCase()}`;
+          if (!mediaMap.has(pKey)) {
+            mediaMap.set(pKey, {
+              key: pKey,
+              username: uname.toLowerCase(),
+              hdProfilePicUrl: pfp,
+              carouselItems: [],
+              updatedAt: Date.now(),
+            });
+          }
           if (/\/accounts\/(?:edit|current_user)/i.test(url) || rec.is_viewer === true) {
             emitMainToIso({
               kind: 'active_profile_hint',
-              userId: asString(rec.pk) || (typeof rec.pk === 'number' ? String(rec.pk) : undefined),
+              userId:
+                asString(rec.pk) ||
+                (typeof rec.pk === 'number' ? String(rec.pk) : undefined) ||
+                asString(rec.id),
               username: uname,
               fullName: asString(rec.full_name),
               avatarUrl: pfp,
@@ -414,23 +440,27 @@ export function harvestJsonPayload(url: string, jsonText: string): void {
 
       // Parse story viewer lists (tracks first-detected watch timestamp & has_liked/unlike state!)
       const isViewerUrl = /list_reel_media_viewer|story.*viewer/i.test(url);
-      if (isViewerUrl || Array.isArray(rec.viewers)) {
+      const viewersObj = asRecord(rec.viewers);
+      const hasViewersEdgeList = Array.isArray(viewersObj?.edges);
+      if (isViewerUrl || Array.isArray(rec.viewers) || hasViewersEdgeList) {
         const rawList = Array.isArray(rec.viewers)
           ? rec.viewers
           : isViewerUrl && Array.isArray(rec.users)
             ? rec.users
             : null;
-        const viewersObj = asRecord(rec.viewers);
-        const edgeList =
-          !rawList && isViewerUrl && Array.isArray(viewersObj?.edges)
-            ? viewersObj.edges
-            : null;
+        const edgeList = !rawList && hasViewersEdgeList ? (viewersObj!.edges as unknown[]) : null;
         const list = rawList || edgeList;
         const storyIdMatch = url.match(/\/media\/([0-9_]+)\/list_reel_media_viewer/i);
+        const rawRecMediaId =
+          asString(rec.media_id) ||
+          (typeof rec.media_id === 'number' ? String(rec.media_id) : undefined);
+        const rawRecPk =
+          asString(rec.pk) || (typeof rec.pk === 'number' ? String(rec.pk) : undefined);
         const sid =
           storyIdMatch?.[1]?.split('_')[0] ||
-          asString(rec.media_id) ||
-          asString(rec.id)?.split('_')[0];
+          rawRecMediaId?.split('_')[0] ||
+          asString(rec.id)?.split('_')[0] ||
+          rawRecPk?.split('_')[0];
         if (list && sid) {
           const viewers: Omit<StoryViewerRecord, 'key' | 'firstDetectedAt' | 'lastDetectedAt'>[] = [];
           list.forEach((entry, idx) => {
@@ -515,18 +545,22 @@ export function harvestJsonPayload(url: string, jsonText: string): void {
 
       // Track parent reel owner context (IG omits item.user inside reels_media/tray items[])
       const recUser = asRecord(rec.user) || asRecord(rec.owner);
-      const isHighlightReel =
+      const isHighlightContainer =
         (typeof rec.id === 'string' && rec.id.startsWith('highlight:')) ||
         rec.reel_type === 'highlight_reel';
+      const nextInHighlightReel = current.inHighlightReel || isHighlightContainer;
       const isUserStoryContainer =
-        !isHighlightReel &&
+        !nextInHighlightReel &&
         Array.isArray(rec.items) &&
+        !/direct/i.test(url) &&
         (rec.reel_type === 'user_reel' ||
+          rec.__typename === 'XDTReelDict' ||
           rec.can_reply !== undefined ||
           rec.latest_reel_media !== undefined ||
           rec.expiring_at !== undefined ||
+          rec.seen !== undefined ||
           /reels_media|reels_tray|\/story\//i.test(url));
-      const nextInStoryReel = current.inStoryReel || isUserStoryContainer;
+      const nextInStoryReel = !nextInHighlightReel && (current.inStoryReel || isUserStoryContainer);
       const nextReelUser =
         recUser && (asString(recUser.username) || recUser.pk || recUser.id) && Array.isArray(rec.items)
           ? {
@@ -535,34 +569,64 @@ export function harvestJsonPayload(url: string, jsonText: string): void {
                 asString(recUser.pk) ||
                 (typeof recUser.pk === 'number' ? String(recUser.pk) : undefined) ||
                 asString(recUser.id) ||
+                (typeof recUser.id === 'number' ? String(recUser.id) : undefined) ||
                 current.reelUser?.userId,
             }
           : current.reelUser;
 
-      // Parse media metadata (posts, reels, carousels, stories)
+      // Parse media metadata (posts, reels, carousels, stories) — merge richer fields if key repeats
       const media = parseMediaNode(rec);
-      if (media && !seenKeys.has(media.key)) {
-        if (nextInStoryReel && !isHighlightReel) media.isStory = true;
+      if (media) {
+        if (nextInStoryReel && !nextInHighlightReel) media.isStory = true;
         if (!media.username && nextReelUser?.username) media.username = nextReelUser.username;
         if (!media.userId && nextReelUser?.userId) media.userId = nextReelUser.userId;
-        seenKeys.add(media.key);
-        mediaBatch.push(media);
-        if (media.isStory && media.username) {
+
+        const prevMedia = mediaMap.get(media.key);
+        const mergedMedia: MediaMeta = prevMedia
+          ? {
+              ...prevMedia,
+              ...media,
+              username: media.username || prevMedia.username,
+              userId: media.userId || prevMedia.userId,
+              takenAt: media.takenAt || prevMedia.takenAt,
+              caption: media.caption || prevMedia.caption,
+              isStory: Boolean(media.isStory || prevMedia.isStory),
+              isReel: Boolean(media.isReel || prevMedia.isReel),
+              isCarousel: Boolean(media.isCarousel || prevMedia.isCarousel),
+              hasAudio: Boolean(media.hasAudio || prevMedia.hasAudio),
+              imageUrl: media.imageUrl || prevMedia.imageUrl,
+              videoUrl: media.videoUrl || prevMedia.videoUrl,
+              audioUrl: media.audioUrl || prevMedia.audioUrl,
+              hdProfilePicUrl: media.hdProfilePicUrl || prevMedia.hdProfilePicUrl,
+              carouselItems:
+                media.carouselItems.length > 0 ? media.carouselItems : prevMedia.carouselItems,
+              updatedAt: media.updatedAt,
+            }
+          : media;
+        mediaMap.set(media.key, mergedMedia);
+
+        if (mergedMedia.isStory && mergedMedia.username) {
           const hasMusic = hasStoryMusicSticker(rec);
-          storyHints.push({
-            id: media.key,
-            username: media.username,
-            userId: media.userId,
+          const isRealVideo = rec.media_type === 2;
+          const prevHint = storyHintMap.get(mergedMedia.key);
+          const nextMediaType: StoryHistoryEntry['mediaType'] =
+            !isRealVideo && hasMusic && mergedMedia.videoUrl
+              ? 'music_photo'
+              : mergedMedia.videoUrl
+                ? 'video'
+                : 'image';
+          storyHintMap.set(mergedMedia.key, {
+            id: mergedMedia.key,
+            username: mergedMedia.username,
+            userId: mergedMedia.userId,
             mediaType:
-              hasMusic && media.videoUrl
-                ? 'music_photo'
-                : media.videoUrl
-                  ? 'video'
-                  : 'image',
-            thumbnailUrl: media.imageUrl,
-            viewedAt: Date.now(),
-            takenAt: media.takenAt,
-            storyUrl: `https://www.instagram.com/stories/${media.username}/${media.key}/`,
+              prevHint?.mediaType === 'video' && nextMediaType === 'image'
+                ? 'video'
+                : nextMediaType,
+            thumbnailUrl: mergedMedia.imageUrl || prevHint?.thumbnailUrl,
+            viewedAt: prevHint?.viewedAt ?? Date.now(),
+            takenAt: mergedMedia.takenAt || prevHint?.takenAt,
+            storyUrl: `https://www.instagram.com/stories/${mergedMedia.username}/${mergedMedia.key}/`,
           });
         }
       }
@@ -574,12 +638,15 @@ export function harvestJsonPayload(url: string, jsonText: string): void {
             threadId,
             reelUser: nextReelUser,
             inStoryReel: nextInStoryReel,
+            inHighlightReel: nextInHighlightReel,
             depth: current.depth + 1,
           });
         }
       }
     }
 
+    const mediaBatch = Array.from(mediaMap.values());
+    const storyHints = Array.from(storyHintMap.values());
     if (mediaBatch.length > 0) {
       emitMainToIso({ kind: 'media_meta', items: mediaBatch.slice(0, 80) });
     }
