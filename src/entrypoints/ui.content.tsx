@@ -32,7 +32,11 @@ import {
 } from '../features/media-actions';
 import { ReelLoopGuard } from '../features/reel-loop-guard';
 import { attachReelsControls } from '../features/reels-controls';
-import { tryWriteAutoSaveToRememberedFolder } from '../features/folder-writer';
+import {
+  getRememberedFolderStatus,
+  regrantRememberedFolderPermission,
+  tryWriteAutoSaveToRememberedFolder,
+} from '../features/folder-writer';
 import {
   getTrackedUsersForAccount,
   setTrackedUsersForAccount,
@@ -130,6 +134,7 @@ const NistaApp: React.FC = () => {
   const [lightbox, setLightbox] = useState<LightboxPayload | null>(null);
   const [dlMenu, setDlMenu] = useState<{ ctx: ActiveMediaContext; anchorRect: DOMRect } | null>(null);
   const [toast, setToast] = useState<{ msg: string; isError?: boolean } | null>(null);
+  const [folderPermBanner, setFolderPermBanner] = useState<{ pendingCount: number; folderName: string } | null>(null);
 
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
@@ -330,6 +335,7 @@ const NistaApp: React.FC = () => {
       msg: {
         type?: string;
         reason?: 'screenshare' | 'screenshot' | 'lock';
+        pendingCount?: number;
         userId?: string;
         username?: string;
         preferPhotoForMusicStories?: boolean;
@@ -359,6 +365,15 @@ const NistaApp: React.FC = () => {
       } else if (msg?.type === 'NISTA_AUTOSAVE_UPDATED') {
         window.dispatchEvent(new CustomEvent('nista:counts-changed'));
         window.dispatchEvent(new CustomEvent('nista:autosave-updated'));
+      } else if (msg?.type === 'NISTA_AUTOSAVE_NEEDS_PERMISSION') {
+        void getRememberedFolderStatus().then((st) => {
+          if (st.name && st.permission !== 'granted') {
+            setFolderPermBanner({
+              pendingCount: msg.pendingCount || 1,
+              folderName: st.name,
+            });
+          }
+        });
       } else if (msg?.type === 'NISTA_PAGE_FETCH_STORIES' && msg.userId && msg.username) {
         void listActiveStoriesWithDiagnostics(
           msg.userId,
@@ -709,21 +724,70 @@ const NistaApp: React.FC = () => {
         // ignore
       }
     };
-    const runAutoStoryCheck = (force = false) => {
+    let lastAutoCheckAt = 0;
+    let lastHiddenAt = 0;
+    let autoStoryRetryTimer: number | null = null;
+    const runAutoStoryCheck = (force = false, allowRetry = false) => {
       if (!isExtAlive()) return;
+      const now = Date.now();
+      if (!force && now - lastAutoCheckAt < 60_000) return;
+      lastAutoCheckAt = now;
       syncClaimToBg();
-      void sendBg<{ ok: boolean; saved?: number; failed?: number }>({
+      void sendBg<{
+        ok: boolean;
+        saved?: number;
+        failed?: number;
+        needsFolderPermission?: boolean;
+        pendingPermissionCount?: number;
+      }>({
         type: 'NISTA_AUTOSAVE_CHECK_NOW',
         force,
       }).then((res) => {
         if (res?.saved && res.saved > 0) {
           showToast(`Auto-saved ${res.saved} new stor${res.saved === 1 ? 'y' : 'ies'}.`);
         }
+        if (res?.needsFolderPermission) {
+          void getRememberedFolderStatus().then((st) => {
+            if (st.name && st.permission !== 'granted') {
+              setFolderPermBanner({
+                pendingCount: res.pendingPermissionCount || 1,
+                folderName: st.name,
+              });
+            }
+          });
+        } else if (allowRetry && res?.failed && res.failed > 0 && !disposed) {
+          // Retry once after IG hydration finishes refreshing live fb_dtsg/lsd/doc_id tokens
+          if (autoStoryRetryTimer !== null) window.clearTimeout(autoStoryRetryTimer);
+          autoStoryRetryTimer = window.setTimeout(() => runAutoStoryCheck(true, false), 6500);
+        }
         window.dispatchEvent(new CustomEvent('nista:autosave-updated'));
       });
     };
-    const autoStoryTimer = window.setTimeout(() => runAutoStoryCheck(true), 2500);
-    const autoStoryInterval = window.setInterval(() => runAutoStoryCheck(false), 10 * 60 * 1000);
+    const autoStoryTimer = window.setTimeout(() => {
+      void getRememberedFolderStatus().then((st) => {
+        if (
+          st.name &&
+          st.permission !== 'granted' &&
+          settingsRef.current.downloads.autoSaveStories &&
+          getTrackedUsersForAccount(settingsRef.current.downloads, getActiveIgUserIdFromCookie()).length > 0
+        ) {
+          setFolderPermBanner({ pendingCount: 0, folderName: st.name });
+        }
+      });
+      runAutoStoryCheck(true, true);
+    }, 1800);
+    const autoStoryInterval = window.setInterval(() => runAutoStoryCheck(false, false), 10 * 60 * 1000);
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        lastHiddenAt = Date.now();
+        return;
+      }
+      // Re-check automatically when returning to Instagram after sleeping/switching away >= 5m
+      if (lastHiddenAt > 0 && Date.now() - lastHiddenAt >= 5 * 60 * 1000) {
+        runAutoStoryCheck(true, false);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
 
     const stopHoverCtrl = attachHoverControls(() => settingsRef.current, callbacks);
 
@@ -811,8 +875,10 @@ const NistaApp: React.FC = () => {
       stopReelsCtrl();
       stopHoverCtrl();
       window.clearTimeout(autoStoryTimer);
+      if (autoStoryRetryTimer !== null) window.clearTimeout(autoStoryRetryTimer);
       window.clearInterval(autoStoryInterval);
       window.clearInterval(domInterval);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('beforeprint', onBeforePrint);
     };
@@ -1044,6 +1110,51 @@ const NistaApp: React.FC = () => {
               Back to Work
             </button>
           </div>
+        </div>
+      )}
+
+      {folderPermBanner && !toast && (
+        <div
+          className="nista-toast"
+          style={{ display: 'inline-flex', alignItems: 'center', gap: 10, pointerEvents: 'auto' }}
+        >
+          <span>
+            {folderPermBanner.pendingCount > 0
+              ? `Auto-save found ${folderPermBanner.pendingCount} new stor${folderPermBanner.pendingCount === 1 ? 'y' : 'ies'} — allow "${folderPermBanner.folderName}/"`
+              : `Auto-save folder "${folderPermBanner.folderName}/" needs permission after restart`}
+          </span>
+          <button
+            type="button"
+            className="nista-btn primary"
+            style={{ padding: '3px 9px', fontSize: 11 }}
+            onClick={async () => {
+              const res = await regrantRememberedFolderPermission();
+              if (res.status === 'granted') {
+                setFolderPermBanner(null);
+                showToast(`Folder "${res.handle.name}/" unlocked — saving today's stories…`);
+                const run = await checkAutoSaveStoriesForUsers(settingsRef.current.downloads, {
+                  force: true,
+                });
+                if (run.saved > 0) {
+                  showToast(`Auto-saved ${run.saved} new stor${run.saved === 1 ? 'y' : 'ies'}.`);
+                } else if (run.failed && run.failed > 0) {
+                  showToast(`Folder active, ${run.failed} account check failed (will retry).`, true);
+                } else {
+                  showToast(`Folder "${res.handle.name}/" active — all tracked stories up to date.`);
+                }
+              }
+            }}
+          >
+            Allow
+          </button>
+          <button
+            type="button"
+            aria-label="Dismiss"
+            onClick={() => setFolderPermBanner(null)}
+            style={{ background: 'none', border: 'none', color: 'inherit', cursor: 'pointer', padding: 0, display: 'inline-flex' }}
+          >
+            <X size={13} />
+          </button>
         </div>
       )}
 
