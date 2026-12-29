@@ -46,4 +46,4 @@ npm run dev
 | `src/components/` | Sidebar, Settings, Diagnostics, 2-column Vault Command Center, Story Studio, Schedule DM, Profile Download modal |
 | `src/storage/` | IndexedDB v6 (`nista_vault`), unified auto-save ledger, AES-GCM encrypted local cookie vault, settings sync |
 | `src/shared/` | Shared types, defaults, formatters, pure auto-save & vault analytics helpers, safe runtime bridge |
-| `tests/` | Node native test suite (`node --test tests/*.test.ts`, 60 tests across 12 suites) |
+| `tests/` | Node native test suite (`node --test tests/*.test.ts`, 67 tests across 13 suites) |
