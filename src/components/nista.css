@@ -339,12 +339,20 @@ textarea {
   border-color: var(--n-text);
 }
 
+.nista-root[data-theme='cream-white'] .nista-blur-btn.active,
+.nista-root[data-theme='coral-light'] .nista-blur-btn.active {
+  background: rgba(220, 38, 38, 0.1) !important;
+  color: #be123c !important;
+  border-color: rgba(190, 18, 60, 0.36);
+}
+
 .nista-help-tip {
   position: absolute;
-  left: 22px;
-  top: 50%;
-  transform: translateY(-50%);
-  width: min(250px, 52vw);
+  left: 50%;
+  top: calc(100% + 8px);
+  transform: translateX(-35%);
+  width: min(240px, 42vw);
+  max-width: 250px;
   white-space: normal;
   word-wrap: break-word;
   padding: 8px 10px;
@@ -1274,6 +1282,19 @@ textarea {
 
 .nista-vault-pref-row:first-of-type {
   border-top: none;
+}
+
+@media (max-width: 620px) {
+  .nista-settings-shell {
+    grid-template-columns: 1fr;
+  }
+  .nista-settings-nav {
+    border-right: none;
+    border-bottom: 1px solid var(--n-border);
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
 }
 
 @media (max-width: 720px) {
