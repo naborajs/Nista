@@ -13,6 +13,7 @@ import {
 import { countActiveFeatures } from '../shared/constants';
 import {
   countOtherTrackedAccounts,
+  countSavedStoriesToday,
   formatAutoSaveStatusLine,
   getAutoSaveStatusKey,
   getTrackedUsersForAccount,
@@ -30,12 +31,13 @@ import {
   type FolderPermissionState,
 } from '../features/folder-writer';
 import { checkAutoSaveStoriesForUsers } from '../features/profile-downloader';
-import { clearStoryViewers } from '../storage/db';
+import { clearMediaBlobCache, clearStoryViewers } from '../storage/db';
 import type {
   AutoSaveAccountStatus,
   AutoSavedStoryRecord,
   NistaSettings,
   NistaTheme,
+  ProfileSummary,
 } from '../shared/types';
 import type { SettingsPatch } from '../storage/settings';
 
@@ -43,6 +45,7 @@ type FolderKey = 'ghost' | 'focus' | 'downloads' | 'vault' | 'appearance';
 
 interface Props {
   settings: NistaSettings;
+  activeUsername?: string;
   onUpdate: (patch: SettingsPatch) => void;
   onOpenDiagnostics: () => void;
   onClose: () => void;
@@ -85,6 +88,7 @@ const THEMES: Array<{ id: NistaTheme; name: string; desc: string; bg: string; fg
 
 export const SettingsPanel: React.FC<Props> = ({
   settings,
+  activeUsername: activeUsernameProp,
   onUpdate,
   onOpenDiagnostics,
   onClose,
@@ -98,6 +102,8 @@ export const SettingsPanel: React.FC<Props> = ({
   const [folderPerm, setFolderPerm] = useState<FolderPermissionState>('none');
   const [autoStatuses, setAutoStatuses] = useState<Record<string, AutoSaveAccountStatus>>({});
   const [autoSavedRows, setAutoSavedRows] = useState<AutoSavedStoryRecord[]>([]);
+  const [detectedUsername, setDetectedUsername] = useState<string | undefined>(activeUsernameProp);
+  const [confirmReset, setConfirmReset] = useState<'viewers' | 'autosave' | 'media' | 'downloads' | null>(null);
   const canPickFolder = isDirectoryPickerSupported();
   const counts = countActiveFeatures(settings);
 
@@ -123,15 +129,28 @@ export const SettingsPanel: React.FC<Props> = ({
   };
 
   useEffect(() => {
+    setDetectedUsername(activeUsernameProp);
+  }, [activeUsernameProp]);
+
+  useEffect(() => {
     loadFolderStatus();
     loadAutoSaveStatus();
+    if (!activeUsernameProp) {
+      void safeSendBg<{ ok: boolean; profiles?: ProfileSummary[] }>({
+        type: 'NISTA_PROFILES_LIST',
+      }).then((res) => {
+        if (!res?.ok || !Array.isArray(res.profiles)) return;
+        const active = res.profiles.find((p) => p.isActive);
+        if (active?.meta?.username) setDetectedUsername(active.meta.username);
+      });
+    }
     const onUpdated = () => {
       loadFolderStatus();
       loadAutoSaveStatus();
     };
     window.addEventListener('nista:autosave-updated', onUpdated);
     return () => window.removeEventListener('nista:autosave-updated', onUpdated);
-  }, [canPickFolder]);
+  }, [canPickFolder, activeUsernameProp]);
 
   const folders: Array<{ id: FolderKey; label: string; icon: React.ReactNode }> = [
     { id: 'ghost', label: 'GHOST', icon: <Ghost size={13} /> },
@@ -174,6 +193,7 @@ export const SettingsPanel: React.FC<Props> = ({
                   onClick={() => {
                     setFolder(f.id);
                     setStatusLine(null);
+                    setConfirmReset(null);
                   }}
                   style={{ marginBottom: 3, fontSize: 11.5, letterSpacing: '0.04em' }}
                 >
@@ -460,6 +480,9 @@ export const SettingsPanel: React.FC<Props> = ({
                                 setStatusLine(
                                   `Folder "${res.handle.name}/" active · checked ${run.checked} · saved ${run.saved} new.`,
                                 );
+                              } else {
+                                setFolderPerm(res.status === 'unsupported' ? 'none' : 'prompt');
+                                setStatusLine('Permission was not granted — click ALLOW again or CHOOSE a folder.');
                               }
                             }}
                           >
@@ -572,6 +595,22 @@ export const SettingsPanel: React.FC<Props> = ({
                   const activeOwnerId = getActiveIgUserIdFromCookie();
                   const trackedList = getTrackedUsersForAccount(settings.downloads, activeOwnerId);
                   const other = countOtherTrackedAccounts(settings.downloads, activeOwnerId);
+                  const todayTotal = trackedList.reduce(
+                    (sum, u) => sum + countSavedStoriesToday(autoSavedRows, u, Date.now(), settings.ux.timeZone),
+                    0,
+                  );
+                  const issueCount = trackedList.filter((u) => {
+                    const key = normalizeUsername(u);
+                    const st = autoStatuses[getAutoSaveStatusKey(key, activeOwnerId)] || autoStatuses[key];
+                    return st?.lastResult === 'error' || st?.lastResult === 'needs_permission';
+                  }).length;
+                  const accountLabel = detectedUsername
+                    ? activeOwnerId
+                      ? `@${detectedUsername} (ID ${activeOwnerId})`
+                      : `@${detectedUsername}`
+                    : activeOwnerId
+                      ? `ID ${activeOwnerId}`
+                      : 'active account';
                   const addTrackedUser = () => {
                     const clean = normalizeUsername(newAutoUser);
                     if (!clean || trackedList.includes(clean)) return;
@@ -586,10 +625,9 @@ export const SettingsPanel: React.FC<Props> = ({
                   return (
                     <>
                       <div className="nista-muted" style={{ fontSize: 10.5, marginBottom: 6 }}>
-                        Checks automatically on Instagram open (saved today?) ·{' '}
-                        {activeOwnerId
-                          ? `list for ID ${activeOwnerId}`
-                          : 'active account list'}
+                        Checks on Instagram open · list for {accountLabel}
+                        {trackedList.length > 0 ? ` · ${todayTotal} saved today` : ''}
+                        {issueCount > 0 ? ` · ${issueCount} need${issueCount === 1 ? 's' : ''} attention` : ''}
                         {other.accountCount > 0
                           ? ` · ${other.accountCount} other account${other.accountCount > 1 ? 's' : ''} isolated`
                           : ''}
@@ -618,9 +656,14 @@ export const SettingsPanel: React.FC<Props> = ({
                               force: true,
                             });
                             loadAutoSaveStatus();
+                            loadFolderStatus();
                             setCheckingStories(false);
+                            const permHint =
+                              savedFolder && folderPerm !== 'granted'
+                                ? ' · click ALLOW above to unlock silent auto-save'
+                                : '';
                             setStatusLine(
-                              `Checked ${res.checked} · saved ${res.saved} new${res.failed ? ` · ${res.failed} failed (will retry)` : ''}.`,
+                              `Checked ${res.checked} · saved ${res.saved} new${res.failed ? ` · ${res.failed} failed (will retry)` : ''}${permHint}.`,
                             );
                           }}
                         >
@@ -628,6 +671,44 @@ export const SettingsPanel: React.FC<Props> = ({
                         </button>
                       </div>
                       {statusLine && <div className="nista-muted" style={{ marginTop: 5 }}>{statusLine}</div>}
+                      {(autoSavedRows.length > 0 || issueCount > 0) && (
+                        <div className="nista-row" style={{ padding: '8px 0 2px', borderBottom: 'none' }}>
+                          <span className="nista-muted" style={{ fontSize: 10.5 }}>
+                            Reset auto-save check errors & saved history log (keeps tracked users & files)
+                          </span>
+                          {confirmReset === 'autosave' ? (
+                            <div style={{ display: 'inline-flex', gap: 5, flexShrink: 0 }}>
+                              <button
+                                type="button"
+                                className="nista-btn danger"
+                                onClick={async () => {
+                                  await safeSendBg({ type: 'NISTA_AUTOSAVE_CLEAR_HISTORY' });
+                                  setConfirmReset(null);
+                                  loadAutoSaveStatus();
+                                  setStatusLine('Auto-save check state & history reset. Tracked users preserved.');
+                                }}
+                              >
+                                CONFIRM
+                              </button>
+                              <button
+                                type="button"
+                                className="nista-btn"
+                                onClick={() => setConfirmReset(null)}
+                              >
+                                CANCEL
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              className="nista-btn"
+                              onClick={() => setConfirmReset('autosave')}
+                            >
+                              RESET LOG
+                            </button>
+                          )}
+                        </div>
+                      )}
                       {trackedList.length === 0 && (
                         <div className="nista-muted" style={{ fontSize: 11, marginTop: 6 }}>
                           No accounts tracked under this Instagram profile yet.
@@ -741,16 +822,93 @@ export const SettingsPanel: React.FC<Props> = ({
                 />
                 <div className="nista-row" style={{ padding: '12px 0' }}>
                   <span style={{ fontSize: 12, color: 'var(--n-muted)' }}>Reset Story Viewer timestamps to start fresh</span>
-                  <button
-                    type="button"
-                    className="nista-btn danger"
-                    onClick={async () => {
-                      await clearStoryViewers();
-                      setStatusLine('Story viewer timestamps cleared — fresh capture starts next open.');
-                    }}
-                  >
-                    <Trash2 size={12} /> RESET
-                  </button>
+                  {confirmReset === 'viewers' ? (
+                    <div style={{ display: 'inline-flex', gap: 5, flexShrink: 0 }}>
+                      <button
+                        type="button"
+                        className="nista-btn danger"
+                        onClick={async () => {
+                          await clearStoryViewers();
+                          setConfirmReset(null);
+                          window.dispatchEvent(new CustomEvent('nista:counts-changed'));
+                          setStatusLine('Story viewer timestamps cleared — fresh capture starts next open.');
+                        }}
+                      >
+                        CONFIRM
+                      </button>
+                      <button type="button" className="nista-btn" onClick={() => setConfirmReset(null)}>
+                        CANCEL
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      className="nista-btn danger"
+                      onClick={() => setConfirmReset('viewers')}
+                    >
+                      <Trash2 size={12} /> RESET
+                    </button>
+                  )}
+                </div>
+                <div className="nista-row" style={{ padding: '10px 0' }}>
+                  <span style={{ fontSize: 12, color: 'var(--n-muted)' }}>Clear cached DM media blobs (keeps message text)</span>
+                  {confirmReset === 'media' ? (
+                    <div style={{ display: 'inline-flex', gap: 5, flexShrink: 0 }}>
+                      <button
+                        type="button"
+                        className="nista-btn danger"
+                        onClick={async () => {
+                          await clearMediaBlobCache();
+                          setConfirmReset(null);
+                          window.dispatchEvent(new CustomEvent('nista:counts-changed'));
+                          setStatusLine('Cached media blobs cleared.');
+                        }}
+                      >
+                        CONFIRM
+                      </button>
+                      <button type="button" className="nista-btn" onClick={() => setConfirmReset(null)}>
+                        CANCEL
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      className="nista-btn"
+                      onClick={() => setConfirmReset('media')}
+                    >
+                      <Trash2 size={12} /> CLEAR CACHE
+                    </button>
+                  )}
+                </div>
+                <div className="nista-row" style={{ padding: '10px 0' }}>
+                  <span style={{ fontSize: 12, color: 'var(--n-muted)' }}>Clear completed download history log (keeps files on disk)</span>
+                  {confirmReset === 'downloads' ? (
+                    <div style={{ display: 'inline-flex', gap: 5, flexShrink: 0 }}>
+                      <button
+                        type="button"
+                        className="nista-btn danger"
+                        onClick={async () => {
+                          await safeSendBg({ type: 'NISTA_CLEAR_DOWNLOAD_LOG' });
+                          setConfirmReset(null);
+                          window.dispatchEvent(new CustomEvent('nista:counts-changed'));
+                          setStatusLine('Download history log cleared (files on disk untouched).');
+                        }}
+                      >
+                        CONFIRM
+                      </button>
+                      <button type="button" className="nista-btn" onClick={() => setConfirmReset(null)}>
+                        CANCEL
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      className="nista-btn"
+                      onClick={() => setConfirmReset('downloads')}
+                    >
+                      <Trash2 size={12} /> CLEAR LOG
+                    </button>
+                  )}
                 </div>
                 {statusLine && <div className="nista-muted">{statusLine}</div>}
               </>
