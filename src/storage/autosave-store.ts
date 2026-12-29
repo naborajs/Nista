@@ -3,10 +3,12 @@ import {
   buildAutoSaveCategory,
   buildAutoSaveFilename,
   buildStoryGqlRequestBody,
+  extractIsPrivateForUser,
   extractStoriesFromGraphql,
   extractStoriesFromHtml,
   getAutoSaveStatusKey,
   getTrackedUsersForAccount,
+  hasSavedStoryToday,
   nextStatusAfterCheck,
   normalizeTrackedUsers,
   normalizeUsername,
@@ -44,10 +46,20 @@ interface CachedUserEntry {
   userId: string;
   isPrivate: boolean;
   followedByViewer: boolean;
+  privacyVerified?: boolean;
   cachedAt: number;
 }
 
-let inFlightRun: Promise<{ checked: number; saved: number; failed: number; statuses: Record<string, AutoSaveAccountStatus> }> | null = null;
+export interface AutoSaveRunResult {
+  checked: number;
+  saved: number;
+  failed: number;
+  needsFolderPermission: boolean;
+  pendingPermissionCount: number;
+  statuses: Record<string, AutoSaveAccountStatus>;
+}
+
+let inFlightRun: Promise<AutoSaveRunResult> | null = null;
 
 async function readStorage<T>(key: string, fallback: T): Promise<T> {
   try {
@@ -189,21 +201,29 @@ async function resolveUserCached(username: string): Promise<{
   userId: string;
   isPrivate: boolean;
   followedByViewer: boolean;
+  privacyVerified: boolean;
 }> {
   const clean = normalizeUsername(username);
   const cache = await readStorage<Record<string, CachedUserEntry>>(USER_CACHE_KEY, {});
   const cached = cache[clean];
-  if (cached?.userId && Date.now() - cached.cachedAt < USER_CACHE_TTL_MS) {
+  if (
+    cached?.userId &&
+    Date.now() - cached.cachedAt < USER_CACHE_TTL_MS &&
+    // Never reuse an unverified HTML-scraped isPrivate flag from older builds
+    !(cached.isPrivate && !cached.followedByViewer && cached.privacyVerified !== true)
+  ) {
     return {
       userId: cached.userId,
       isPrivate: cached.isPrivate,
       followedByViewer: cached.followedByViewer,
+      privacyVerified: cached.privacyVerified === true,
     };
   }
 
   let userId = '';
   let isPrivate = false;
   let followedByViewer = false;
+  let privacyVerified = false;
 
   // 0. Zero-request lookup against user's own saved Nista accounts
   try {
@@ -212,6 +232,7 @@ async function resolveUserCached(username: string): Promise<{
     if (match?.meta.id && /^\d{5,}$/.test(match.meta.id)) {
       userId = match.meta.id;
       followedByViewer = true;
+      privacyVerified = true;
     }
   } catch {
     // ignore
@@ -236,6 +257,7 @@ async function resolveUserCached(username: string): Promise<{
         userId = String(u.id);
         isPrivate = Boolean(u.is_private);
         followedByViewer = Boolean(u.followed_by_viewer);
+        privacyVerified = true;
       }
     } catch (err) {
       errors.push(`profile:${err instanceof Error ? err.message : String(err)}`);
@@ -263,6 +285,7 @@ async function resolveUserCached(username: string): Promise<{
         userId = String(hit.pk || hit.id);
         isPrivate = Boolean(hit.is_private);
         followedByViewer = Boolean(hit.friendship_status?.following);
+        privacyVerified = true;
       }
     } catch (err) {
       errors.push(`search:${err instanceof Error ? err.message : String(err)}`);
@@ -280,7 +303,13 @@ async function resolveUserCached(username: string): Promise<{
         const extracted = extractUserIdFromHtml(html, clean);
         if (extracted) {
           userId = extracted;
-          if (/"is_private"\s*:\s*true/i.test(html)) isPrivate = true;
+          // Scope `is_private` strictly to this username — never match suggested accounts in page HTML!
+          const scopedPrivate = extractIsPrivateForUser(html, clean);
+          if (typeof scopedPrivate === 'boolean') {
+            isPrivate = scopedPrivate;
+          }
+          // HTML never reliably exposes followed_by_viewer, so keep privacyVerified=false
+          privacyVerified = false;
         }
       } else {
         errors.push(`html:HTTP ${htmlRes.status}`);
@@ -294,9 +323,9 @@ async function resolveUserCached(username: string): Promise<{
     throw new Error(errors.length ? errors.join(' | ') : `No user ID for @${clean}`);
   }
 
-  cache[clean] = { userId, isPrivate, followedByViewer, cachedAt: Date.now() };
+  cache[clean] = { userId, isPrivate, followedByViewer, privacyVerified, cachedAt: Date.now() };
   await writeStorage(USER_CACHE_KEY, cache);
-  return { userId, isPrivate, followedByViewer };
+  return { userId, isPrivate, followedByViewer, privacyVerified };
 }
 
 async function trySameOriginTabFetch(
@@ -355,34 +384,46 @@ async function fetchStoriesForUser(
 
   // 0b. Learned self-healing GraphQL story query (uses live captured doc_id!)
   if (gqlTemplate) {
-    try {
-      const headers = await buildBgIgHeaders();
-      if (gqlTemplate.friendlyName) headers['x-fb-friendly-name'] = gqlTemplate.friendlyName;
-      if (gqlTemplate.extraFields.lsd) headers['x-fb-lsd'] = gqlTemplate.extraFields.lsd;
-      const res = await fetch(gqlTemplate.endpoint || 'https://www.instagram.com/api/graphql', {
-        method: 'POST',
-        credentials: 'include',
-        headers: {
-          ...headers,
-          'content-type': 'application/x-www-form-urlencoded',
-        },
-        body: buildStoryGqlRequestBody(gqlTemplate, userId),
-      });
-      if (!res.ok) {
-        errors.push(`gql:HTTP ${res.status}`);
-      } else {
+    const attemptGql = async (stripStaleTokens: boolean): Promise<{ ok: boolean; items: AutoSaveCandidate[]; err?: string }> => {
+      try {
+        const headers = await buildBgIgHeaders();
+        if (gqlTemplate.friendlyName) headers['x-fb-friendly-name'] = gqlTemplate.friendlyName;
+        if (!stripStaleTokens && gqlTemplate.extraFields.lsd) {
+          headers['x-fb-lsd'] = gqlTemplate.extraFields.lsd;
+        }
+        const res = await fetch(gqlTemplate.endpoint || 'https://www.instagram.com/api/graphql', {
+          method: 'POST',
+          credentials: 'include',
+          headers: {
+            ...headers,
+            'content-type': 'application/x-www-form-urlencoded',
+          },
+          body: buildStoryGqlRequestBody(gqlTemplate, userId, { stripStaleTokens }),
+        });
+        if (!res.ok) {
+          return { ok: false, items: [], err: `gql:HTTP ${res.status}` };
+        }
         const ct = (res.headers.get('content-type') || '').toLowerCase();
         if (!ct.includes('json')) {
-          errors.push('gql:non-JSON');
-        } else {
-          const json = (await res.json()) as unknown;
-          const extracted = extractStoriesFromGraphql(json, cleanUser, preferPhotoForMusicStories, userId);
-          if (extracted.length > 0) return extracted;
-          errors.push('gql:0-items');
+          return { ok: false, items: [], err: 'gql:non-JSON' };
         }
+        const json = (await res.json()) as unknown;
+        const extracted = extractStoriesFromGraphql(json, cleanUser, preferPhotoForMusicStories, userId);
+        return { ok: true, items: extracted, err: extracted.length ? undefined : 'gql:0-items' };
+      } catch (err) {
+        return { ok: false, items: [], err: `gql:${err instanceof Error ? err.message : String(err)}` };
       }
-    } catch (err) {
-      errors.push(`gql:${err instanceof Error ? err.message : String(err)}`);
+    };
+
+    const first = await attemptGql(false);
+    if (first.items.length > 0) return first.items;
+    if (!first.ok && /HTTP (?:400|401|403)|non-JSON/.test(first.err || '')) {
+      // Retry once without yesterday's stale fb_dtsg/lsd/jazoest tokens
+      const retry = await attemptGql(true);
+      if (retry.items.length > 0) return retry.items;
+      if (retry.err) errors.push(retry.err);
+    } else if (first.err) {
+      errors.push(first.err);
     }
   }
 
@@ -473,7 +514,12 @@ async function fetchStoriesForUser(
 }
 
 export interface AutoSaveDeps {
-  downloadSingle: (req: DownloadRequest) => Promise<{ ok: boolean; error?: string }>;
+  downloadSingle: (req: DownloadRequest) => Promise<{
+    ok: boolean;
+    confirmed?: boolean;
+    needsFolderPermission?: boolean;
+    error?: string;
+  }>;
   downloadBatch: (
     items: BatchDownloadItem[],
     category: string,
@@ -482,18 +528,46 @@ export interface AutoSaveDeps {
     asZip: boolean,
     zipName: string,
     autoSaveItems: AutoSaveMetaItem[],
-  ) => Promise<{ ok: boolean; count?: number; error?: string }>;
+  ) => Promise<{
+    ok: boolean;
+    count?: number;
+    confirmed?: boolean;
+    needsFolderPermission?: boolean;
+    error?: string;
+  }>;
+}
+
+export async function needsImmediateAutoSaveRecheck(): Promise<boolean> {
+  try {
+    const settings = await loadSettings();
+    if (!settings.downloads.autoSaveStories) return false;
+    const ownerUserId = await getActiveOwnerUserId();
+    const tracked = getTrackedUsersForAccount(settings.downloads, ownerUserId);
+    if (tracked.length === 0) return false;
+    const [statusMap, savedRows] = await Promise.all([
+      getAutoSaveStatusMap(),
+      getAutoSavedStories(500).catch(() => [] as AutoSavedStoryRecord[]),
+    ]);
+    const tz = settings.ux?.timeZone;
+    const now = Date.now();
+    for (const user of tracked) {
+      const key = getAutoSaveStatusKey(user, ownerUserId);
+      const st = statusMap[key] || (!ownerUserId ? statusMap[user] : undefined);
+      if (!st || st.lastResult === 'error' || st.lastResult === 'needs_permission') return true;
+      if (!hasSavedStoryToday(savedRows, user, now, tz) && shouldCheckAccount(st.lastCheckedAt, now, false, AUTOSAVE_COOLDOWN_MS)) {
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  }
 }
 
 export async function runAutoSaveCheck(
   deps: AutoSaveDeps,
   options?: { usernames?: string[]; force?: boolean },
-): Promise<{
-  checked: number;
-  saved: number;
-  failed: number;
-  statuses: Record<string, AutoSaveAccountStatus>;
-}> {
+): Promise<AutoSaveRunResult> {
   if (inFlightRun) {
     return inFlightRun;
   }
@@ -508,27 +582,46 @@ export async function runAutoSaveCheck(
       : trackedAll;
 
     if (!dl.autoSaveStories || targets.length === 0) {
-      return { checked: 0, saved: 0, failed: 0, statuses: await getAutoSaveStatusMap() };
+      return {
+        checked: 0,
+        saved: 0,
+        failed: 0,
+        needsFolderPermission: false,
+        pendingPermissionCount: 0,
+        statuses: await getAutoSaveStatusMap(),
+      };
     }
 
     const sessionCookie = await chrome.cookies
       .get({ url: 'https://www.instagram.com/', name: 'sessionid' })
       .catch(() => null);
     if (!sessionCookie?.value) {
-      return { checked: 0, saved: 0, failed: 0, statuses: await getAutoSaveStatusMap() };
+      return {
+        checked: 0,
+        saved: 0,
+        failed: 0,
+        needsFolderPermission: false,
+        pendingPermissionCount: 0,
+        statuses: await getAutoSaveStatusMap(),
+      };
     }
 
     const now = Date.now();
     let checked = 0;
     let saved = 0;
     let failed = 0;
+    let needsFolderPermission = false;
+    let pendingPermissionCount = 0;
 
     for (const user of targets) {
       const statusMap = await getAutoSaveStatusMap();
       const statusKey = getAutoSaveStatusKey(user, ownerUserId);
+      const prevCheckedAt = ownerUserId
+        ? statusMap[statusKey]?.lastCheckedAt
+        : statusMap[statusKey]?.lastCheckedAt ?? statusMap[user]?.lastCheckedAt;
       if (
         !shouldCheckAccount(
-          statusMap[statusKey]?.lastCheckedAt ?? statusMap[user]?.lastCheckedAt,
+          prevCheckedAt,
           now,
           Boolean(options?.force),
           AUTOSAVE_COOLDOWN_MS,
@@ -540,7 +633,8 @@ export async function runAutoSaveCheck(
       checked += 1;
       try {
         const info = await resolveUserCached(user);
-        if (info.isPrivate && !info.followedByViewer) {
+        const isOwnAccount = Boolean(ownerUserId && info.userId === ownerUserId);
+        if (info.isPrivate && !info.followedByViewer && info.privacyVerified && !isOwnAccount) {
           await updateAutoSaveAccountStatus(
             user,
             {
@@ -604,13 +698,35 @@ export async function runAutoSaveCheck(
             username: user,
             autoSave: { storyId: s.storyId, username: user, mediaType: s.kind },
           });
+          if (res.needsFolderPermission) {
+            needsFolderPermission = true;
+            pendingPermissionCount += 1;
+            await updateAutoSaveAccountStatus(
+              user,
+              {
+                userId: info.userId,
+                lastResult: 'needs_permission',
+                lastError: 'Click Allow to re-enable your download folder after browser restart.',
+              },
+              false,
+            );
+            continue;
+          }
           if (!res.ok) throw new Error(res.error || 'Download could not start');
-          saved += 1;
-          await updateAutoSaveAccountStatus(
-            user,
-            { userId: info.userId, lastResult: 'saved', lastSavedAt: Date.now(), lastError: undefined },
-            true,
-          );
+          if (res.confirmed) {
+            saved += 1;
+            await updateAutoSaveAccountStatus(
+              user,
+              { userId: info.userId, lastResult: 'saved', lastSavedAt: Date.now(), lastError: undefined },
+              true,
+            );
+          } else {
+            await updateAutoSaveAccountStatus(
+              user,
+              { userId: info.userId, lastResult: 'downloading', lastError: undefined },
+              false,
+            );
+          }
         } else {
           const batchRes = await deps.downloadBatch(
             pending.map((s) => ({
@@ -625,13 +741,35 @@ export async function runAutoSaveCheck(
             `${sanitizeFilename(user)}_stories_${formatShortDate(Date.now())}.zip`,
             pending.map((s) => ({ storyId: s.storyId, username: user, mediaType: s.kind })),
           );
+          if (batchRes.needsFolderPermission) {
+            needsFolderPermission = true;
+            pendingPermissionCount += pending.length;
+            await updateAutoSaveAccountStatus(
+              user,
+              {
+                userId: info.userId,
+                lastResult: 'needs_permission',
+                lastError: 'Click Allow to re-enable your download folder after browser restart.',
+              },
+              false,
+            );
+            continue;
+          }
           if (!batchRes.ok) throw new Error(batchRes.error || 'Batch download could not start');
-          saved += batchRes.count ?? pending.length;
-          await updateAutoSaveAccountStatus(
-            user,
-            { userId: info.userId, lastResult: 'saved', lastSavedAt: Date.now(), lastError: undefined },
-            true,
-          );
+          if (batchRes.confirmed) {
+            saved += batchRes.count ?? pending.length;
+            await updateAutoSaveAccountStatus(
+              user,
+              { userId: info.userId, lastResult: 'saved', lastSavedAt: Date.now(), lastError: undefined },
+              true,
+            );
+          } else {
+            await updateAutoSaveAccountStatus(
+              user,
+              { userId: info.userId, lastResult: 'downloading', lastError: undefined },
+              false,
+            );
+          }
         }
       } catch (err) {
         failed += 1;
@@ -652,7 +790,7 @@ export async function runAutoSaveCheck(
     }
 
     const statuses = await getAutoSaveStatusMap();
-    return { checked, saved, failed, statuses };
+    return { checked, saved, failed, needsFolderPermission, pendingPermissionCount, statuses };
   })();
 
   try {
@@ -671,7 +809,7 @@ export async function handlePassiveAutoSaveStory(
     mediaType: 'image' | 'video';
     takenAt?: number;
   },
-): Promise<{ ok: boolean; started?: boolean }> {
+): Promise<{ ok: boolean; started?: boolean; needsFolderPermission?: boolean }> {
   const settings = await loadSettings();
   const dl = settings.downloads;
   if (!dl.autoSaveStories) return { ok: true, started: false };
@@ -692,5 +830,16 @@ export async function handlePassiveAutoSaveStory(
     username: cleanUser,
     autoSave: { storyId, username: cleanUser, mediaType: payload.mediaType },
   });
+  if (res.needsFolderPermission) {
+    await updateAutoSaveAccountStatus(
+      cleanUser,
+      {
+        lastResult: 'needs_permission',
+        lastError: 'Click Allow to re-enable your download folder after browser restart.',
+      },
+      false,
+    );
+    return { ok: false, started: false, needsFolderPermission: true };
+  }
   return { ok: res.ok, started: res.ok };
 }
