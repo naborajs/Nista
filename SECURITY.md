@@ -13,4 +13,5 @@ Instead:
 - **100% local-first:** Nista has no backend server, no analytics, and no remote telemetry.
 - **Encrypted local account storage:** Multi-account session cookies are encrypted using Web Crypto (`AES-GCM`, 256-bit non-extractable key stored in IndexedDB) on your device only.
 - **Content Security:** Open-in-new-tab actions validate `http://` / `https://` schemes strictly.
-- **Minimal permissions:** `storage`, `unlimitedStorage`, `cookies`, `declarativeNetRequest`, `downloads`, and `alarms`, scoped solely to Instagram and Instagram CDN hosts.
+- **Minimal permissions:** `storage`, `unlimitedStorage`, `cookies`, `declarativeNetRequest`, `downloads`, `alarms`, `idle`, and `tabCapture`, scoped solely to Instagram and Instagram CDN hosts.
+- **No external writes:** Folder access uses Chromium's user-granted File System Access API handle, which resets to a permission prompt after browser restart until you click **Allow**.
