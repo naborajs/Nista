@@ -632,12 +632,12 @@ function readLivePageTokens(): { fbDtsg?: string; lsd?: string } {
     const scripts = Array.from(document.querySelectorAll('script'));
     for (const sc of scripts) {
       const txt = sc.textContent || '';
-      if (!fbDtsg && txt.includes('DTSGInitialData')) {
-        const m = txt.match(/"DTSGInitialData"[\s\S]{0,160}?"token"\s*:\s*"([^"]+)"/);
+      if (!fbDtsg && (txt.includes('DTSGInitialData') || txt.includes('DTSGInitData'))) {
+        const m = txt.match(/"DTSG(?:Initial|Init)Data"[\s\S]{0,180}?"token"\s*:\s*"([^"]+)"/);
         if (m?.[1]) fbDtsg = m[1];
       }
       if (!lsd && txt.includes('"LSD"')) {
-        const m = txt.match(/"LSD"[\s\S]{0,160}?"token"\s*:\s*"([^"]+)"/);
+        const m = txt.match(/"LSD"[\s\S]{0,180}?"token"\s*:\s*"([^"]+)"/);
         if (m?.[1]) lsd = m[1];
       }
       if (fbDtsg && lsd) break;
@@ -1857,17 +1857,23 @@ export async function maybeAutoSavePassiveStory(
 export async function checkAutoSaveStoriesForUsers(
   settings: DownloadSettings,
   options?: { force?: boolean; onUpdateLastChecked?: (nextMap: Record<string, number>) => void },
-): Promise<{ saved: number; checked: number; failed?: number }> {
+): Promise<{ saved: number; checked: number; failed?: number; needsFolderPermission?: boolean }> {
   const activeUsers = getTrackedUsersForAccount(settings, getActiveIgUserIdFromCookie());
   if (!settings.autoSaveStories || !activeUsers.length) {
-    return { saved: 0, checked: 0, failed: 0 };
+    return { saved: 0, checked: 0, failed: 0, needsFolderPermission: false };
   }
   const usernames = activeUsers;
   const res = (await safeSendBg({
     type: 'NISTA_AUTOSAVE_CHECK_NOW',
     usernames,
     force: Boolean(options?.force),
-  } satisfies BgMessage)) as { ok: boolean; saved?: number; checked?: number; failed?: number };
+  } satisfies BgMessage)) as {
+    ok: boolean;
+    saved?: number;
+    checked?: number;
+    failed?: number;
+    needsFolderPermission?: boolean;
+  };
   if (res?.saved && res.saved > 0) {
     window.dispatchEvent(new CustomEvent('nista:counts-changed'));
   }
@@ -1876,5 +1882,6 @@ export async function checkAutoSaveStoriesForUsers(
     saved: res?.saved ?? 0,
     checked: res?.checked ?? 0,
     failed: res?.failed ?? 0,
+    needsFolderPermission: Boolean(res?.needsFolderPermission),
   };
 }
