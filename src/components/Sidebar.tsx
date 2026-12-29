@@ -93,23 +93,34 @@ function triggerIgSidebarControl(label: 'Search' | 'Notifications', fallbackPath
   }
 }
 
-function findVisibleCreateSubmenuPostItem(): HTMLElement | null {
+function findVisibleCreateSubmenuPostItem(allowReelFallback = false): HTMLElement | null {
   const candidates = Array.from(
-    document.querySelectorAll('a, button, div[role="menuitem"], div[role="button"], [role="link"], span'),
+    document.querySelectorAll(
+      'a, button, div[role="menuitem"], div[role="button"], [role="link"], svg[aria-label], span',
+    ),
   );
+  let reelFallback: HTMLElement | null = null;
   for (const el of candidates) {
     if (el.closest('#nista-shadow-root-host, [data-nista-ig-sidebar="1"], main, header, footer')) continue;
-    if (!(el instanceof HTMLElement)) continue;
-    const text = (el.textContent || '').trim();
-    if (!/^(post|create post|new post)$/i.test(text)) continue;
+    if (!(el instanceof HTMLElement || el instanceof SVGElement)) continue;
+    const aria = (el.getAttribute('aria-label') || '').trim();
+    const text = el instanceof HTMLElement ? (el.textContent || '').trim() : '';
+    const isPost = /^(post|create post|new post)$/i.test(text) || /^(post|create post|new post)$/i.test(aria);
+    const isReel = /^(reel|create reel|new reel)$/i.test(text) || /^(reel|create reel|new reel)$/i.test(aria);
+    if (!isPost && !isReel) continue;
     // Skip huge container wrappers
-    if (el.children.length > 4) continue;
+    if (el instanceof HTMLElement && el.children.length > 4) continue;
     const rect = el.getBoundingClientRect();
     if (rect.width > 0 && rect.height > 0 && rect.width < 320 && rect.height < 80) {
-      return (el.closest('a, button, div[role="menuitem"], div[role="button"], [role="link"]') as HTMLElement | null) || el;
+      const clickable =
+        (el.closest('a, button, div[role="menuitem"], div[role="button"], [role="link"]') as HTMLElement | null) ||
+        (el instanceof HTMLElement ? el : null);
+      if (!clickable) continue;
+      if (isPost) return clickable;
+      if (allowReelFallback && !reelFallback) reelFallback = clickable;
     }
   }
-  return null;
+  return allowReelFallback ? reelFallback : null;
 }
 
 function findIgCreateControl(): HTMLElement | null {
@@ -248,12 +259,17 @@ function triggerIgCreatePost(): void {
 
   const poll = window.setInterval(() => {
     attempts += 1;
-    if (document.querySelector('div[role="dialog"] input[type="file"]')) {
+    const dialogOpen = Array.from(document.querySelectorAll('div[role="dialog"]')).some(
+      (d) =>
+        Boolean(d.querySelector('input[type="file"]')) ||
+        /create new post|drag photos and videos|select from computer/i.test(d.textContent || ''),
+    );
+    if (dialogOpen) {
       window.clearInterval(poll);
       cleanupSidebar();
       return;
     }
-    const postItem = findVisibleCreateSubmenuPostItem();
+    const postItem = findVisibleCreateSubmenuPostItem(attempts >= 7);
     if (postItem) {
       window.clearInterval(poll);
       dispatchRealClick(postItem);
@@ -898,24 +914,30 @@ export const Sidebar: React.FC<Props> = ({
                     className={`nista-account-row ${p.isActive ? 'active' : ''}`}
                     style={{ justifyContent: 'space-between' }}
                   >
-                    <button
-                      type="button"
+                    <div
                       style={{
                         display: 'flex',
                         alignItems: 'center',
                         gap: 9,
-                        background: 'none',
-                        border: 'none',
-                        padding: 0,
                         flex: 1,
                         minWidth: 0,
                         textAlign: 'left',
-                        cursor: p.isActive || manageAccounts ? 'default' : 'pointer',
+                        cursor: isEditing || p.isActive || manageAccounts ? 'default' : 'pointer',
                       }}
+                      role={isEditing || p.isActive || manageAccounts ? undefined : 'button'}
+                      tabIndex={isEditing || p.isActive || manageAccounts ? undefined : 0}
                       onClick={() => {
-                        if (manageAccounts || p.isActive) return;
+                        if (isEditing || manageAccounts || p.isActive) return;
                         setSwitcherOpen(false);
                         onSwitchProfile(p.meta.id);
+                      }}
+                      onKeyDown={(e) => {
+                        if (isEditing || manageAccounts || p.isActive) return;
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setSwitcherOpen(false);
+                          onSwitchProfile(p.meta.id);
+                        }
                       }}
                     >
                       {p.meta.avatarUrl ? (
@@ -936,8 +958,10 @@ export const Sidebar: React.FC<Props> = ({
                             style={{ padding: '3px 6px', fontSize: 11.5 }}
                             value={editingLabel}
                             autoFocus
+                            onClick={(e) => e.stopPropagation()}
                             onChange={(e) => setEditingLabel(e.target.value)}
                             onKeyDown={(e) => {
+                              e.stopPropagation();
                               if (e.key === 'Enter') {
                                 onUpdateProfileLabel(p.meta.id, editingLabel.trim() || p.meta.username);
                                 setEditingId(null);
@@ -967,7 +991,7 @@ export const Sidebar: React.FC<Props> = ({
                           </>
                         )}
                       </div>
-                    </button>
+                    </div>
 
                     {manageAccounts ? (
                       <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
