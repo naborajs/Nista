@@ -14,11 +14,12 @@ Everything below stays exclusively in your browser's local extension storage (`c
 - **Saved multi-account sessions** (encrypted locally with AES-GCM via Web Crypto)
 - **Anti-Delete DM Vault** (messages captured while Nista runs, optional local media blob cache)
 - **Story Viewers timeline & Ghost Story history**
-- **Confirmed Download log & per-account auto-saved story ledger** (plus learned GraphQL query template with no personal data)
+- **Confirmed Download log & per-account auto-saved story ledger** (plus learned GraphQL query template with no personal data, and per-account resolved user metadata cache)
+- **Download Folder handle** (stored locally via Chromium's File System Access API; browsers reset write permission to a prompt after restart until you click **Allow**)
 - **Scheduled Stories & Scheduled DMs** (local `chrome.alarms` queue)
 - **Pinned posts, quick-reply snippets, private contact notes & memorized Vault UI preferences**
 
-You can inspect, export (JSON/CSV), import/merge, or permanently delete any of this data anytime from **Vault** or **Settings**, or by removing the extension.
+You can inspect, export (JSON/CSV), import/merge, or permanently delete any of this data anytime from **Vault** or **Settings** (all destructive clears use an explicit 2-click confirm), or by removing the extension.
 
 ## Network Requests
 
