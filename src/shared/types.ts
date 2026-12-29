@@ -432,7 +432,8 @@ export type BgMessage =
       videoUrl?: string;
     }
   | { type: 'NISTA_SYNC_WWW_CLAIM'; claim: string }
-  | { type: 'NISTA_SAVE_STORY_GQL_TEMPLATE'; template: StoryGqlTemplate };
+  | { type: 'NISTA_SAVE_STORY_GQL_TEMPLATE'; template: StoryGqlTemplate }
+  | { type: 'NISTA_GET_ACTIVE_USER_ID' };
 
 export type MainToIsoEvent =
   | { kind: 'ghost_event'; event: GhostEventLog }
