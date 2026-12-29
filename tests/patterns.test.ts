@@ -111,6 +111,14 @@ describe('Ghost Mode HTTP classification (patterns.ts)', () => {
         classifyOutgoingHttp('https://www.instagram.com/graphql/query', 'POST', gqlLikeBody, settings),
         null,
       );
+
+      // Friendly name passed via URL query string (no body copy) must also be detected
+      const urlLike = isOutgoingStoryLikeHttp(
+        'https://www.instagram.com/api/graphql?fb_api_req_friendly_name=usePolarisStoriesV3LikeMutation',
+        '{"media_id":"444555666"}',
+      );
+      assert.equal(urlLike.isLike, true);
+      assert.equal(urlLike.mediaId, '444555666');
     });
   });
 
