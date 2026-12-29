@@ -33,6 +33,18 @@ export const ScheduleDmModal: React.FC<Props> = ({
   const [whenValue, setWhenValue] = useState(() => toLocalInputValue(Date.now() + 5 * 60 * 1000));
   const [items, setItems] = useState<ScheduledDmRecord[]>([]);
   const [busy, setBusy] = useState(false);
+  const [actionBusyId, setActionBusyId] = useState<string | null>(null);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !busy && !actionBusyId) {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [busy, actionBusyId, onClose]);
 
   const loadList = async () => {
     const res = (await safeSendBg({
@@ -96,7 +108,7 @@ export const ScheduleDmModal: React.FC<Props> = ({
   };
 
   return (
-    <div className="nista-drawer-backdrop" onClick={() => !busy && onClose()}>
+    <div className="nista-drawer-backdrop" onClick={() => !busy && !actionBusyId && onClose()}>
       <div
         className="nista-modal"
         style={{
@@ -220,7 +232,20 @@ export const ScheduleDmModal: React.FC<Props> = ({
                   <div style={{ fontSize: 12.5, wordBreak: 'break-word' }}>{it.text}</div>
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
                     <span className="nista-muted" style={{ fontSize: 11 }}>
-                      {formatExactDate(it.scheduledAt, use24h, timeZone)} · {it.status}
+                      {formatExactDate(it.scheduledAt, use24h, timeZone)} ·{' '}
+                      <span
+                        style={{
+                          color:
+                            it.status === 'failed'
+                              ? 'var(--n-danger)'
+                              : it.status === 'sent'
+                                ? 'var(--n-text)'
+                                : undefined,
+                          fontWeight: it.status === 'failed' ? 600 : undefined,
+                        }}
+                      >
+                        {it.status}
+                      </span>
                     </span>
                     <div style={{ display: 'inline-flex', gap: 4 }}>
                       {it.status !== 'sent' && (
@@ -228,13 +253,21 @@ export const ScheduleDmModal: React.FC<Props> = ({
                           type="button"
                           className="nista-btn"
                           style={{ padding: '3px 7px', fontSize: 11 }}
+                          disabled={Boolean(actionBusyId)}
                           onClick={async () => {
-                            const res = (await safeSendBg({
-                              type: 'NISTA_SEND_SCHEDULED_DM_NOW',
-                              id: it.id,
-                            })) as { ok: boolean; error?: string };
-                            onToast(res?.ok ? 'Sent.' : res?.error || 'Send failed.', !res?.ok);
-                            await loadList();
+                            setActionBusyId(it.id);
+                            try {
+                              const res = (await safeSendBg({
+                                type: 'NISTA_SEND_SCHEDULED_DM_NOW',
+                                id: it.id,
+                              })) as { ok: boolean; error?: string };
+                              onToast(res?.ok ? 'Sent.' : res?.error || 'Send failed.', !res?.ok);
+                              await loadList();
+                            } catch (err) {
+                              onToast(err instanceof Error ? err.message : 'Send failed.', true);
+                            } finally {
+                              setActionBusyId(null);
+                            }
                           }}
                           title="Send now (ghost-safe)"
                         >
@@ -245,10 +278,25 @@ export const ScheduleDmModal: React.FC<Props> = ({
                         type="button"
                         className="nista-btn danger"
                         style={{ padding: '3px 7px', fontSize: 11 }}
+                        disabled={Boolean(actionBusyId)}
                         onClick={async () => {
-                          await safeSendBg({ type: 'NISTA_CANCEL_SCHEDULED_DM', id: it.id });
-                          await loadList();
-                          onToast('Removed scheduled message.');
+                          setActionBusyId(it.id);
+                          try {
+                            const res = (await safeSendBg({
+                              type: 'NISTA_CANCEL_SCHEDULED_DM',
+                              id: it.id,
+                            })) as { ok?: boolean; error?: string };
+                            if (res && res.ok === false) {
+                              onToast(res.error || 'Could not cancel scheduled message.', true);
+                            } else {
+                              onToast('Removed scheduled message.');
+                            }
+                            await loadList();
+                          } catch (err) {
+                            onToast(err instanceof Error ? err.message : 'Cancel failed.', true);
+                          } finally {
+                            setActionBusyId(null);
+                          }
                         }}
                         title="Cancel"
                       >
