@@ -223,7 +223,14 @@ export interface AutoSaveAccountStatus {
   userId?: string;
   lastCheckedAt?: number;
   lastSavedAt?: number;
-  lastResult?: 'saved' | 'up_to_date' | 'no_stories' | 'private_not_followed' | 'error';
+  lastResult?:
+    | 'saved'
+    | 'downloading'
+    | 'up_to_date'
+    | 'no_stories'
+    | 'private_not_followed'
+    | 'needs_permission'
+    | 'error';
   lastError?: string;
   savedCount?: number;
 }
