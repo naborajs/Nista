@@ -99,7 +99,7 @@ export class ReelLoopGuard {
       }
       if (best?.el.currentSrc && best.el.currentSrc !== this.lastVideoSrc) {
         this.lastVideoSrc = best.el.currentSrc;
-        reelKey = `src:${best.el.currentSrc.slice(0, 120)}`;
+        reelKey = `src:${best.el.currentSrc.split('?')[0]}`;
       }
     }
 
