@@ -25,7 +25,7 @@ export function enhanceExactDates(ux: UxSettings): void {
 
     const compact = formatCompactDate(ms, ux.exactDate24h, ux.timeZone);
     const full = formatExactDate(ms, ux.exactDate24h, ux.timeZone);
-    el.setAttribute('title', `${full} — click to copy`);
+    el.setAttribute('title', ux.exactDateInline ? `${full} — click to copy` : full);
 
     if (!ux.exactDateInline) {
       existing?.remove();
