@@ -38,6 +38,7 @@ import {
   tryWriteAutoSaveToRememberedFolder,
 } from '../features/folder-writer';
 import {
+  getAutoSaveStatus,
   getAutoSaveStatusKey,
   getTrackedUsersForAccount,
   setTrackedUsersForAccount,
@@ -251,7 +252,7 @@ const NistaApp: React.FC = () => {
     }>({ type: 'NISTA_AUTOSAVE_STATUS' });
     const resolvedOwnerId = ownerId || statusRes?.activeUserId;
     const statusKey = getAutoSaveStatusKey(norm, resolvedOwnerId);
-    const st = statusRes?.statuses?.[statusKey] || statusRes?.statuses?.[norm];
+    const st = getAutoSaveStatus(statusRes?.statuses, norm, resolvedOwnerId);
     const directError = r.errors?.[norm] || r.errors?.[statusKey];
 
     if ((r.failed ?? 0) > 0 || directError || st?.lastResult === 'error') {
