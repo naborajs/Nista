@@ -445,8 +445,8 @@ export async function fetchDirectMediaUrlOnDemand(
     return { reason: 'Media info had no progressive video or image URL.' };
   } catch (err) {
     return {
-      videoUrl: dbHint?.videoUrl,
-      imageUrl: fiberHit.imageUrl || dbHint?.imageUrl,
+      videoUrl: safeDbVideo,
+      imageUrl: fiberHit.imageUrl || safeDbImage,
       reason: err instanceof Error ? err.message : 'Network error resolving CDN URL.',
     };
   }
