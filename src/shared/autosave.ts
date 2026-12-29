@@ -61,13 +61,37 @@ export function getAutoSaveStatusKey(username: string, ownerUserId?: string): st
   return ownerUserId ? `${ownerUserId}:${clean}` : clean;
 }
 
+/**
+ * Look up an account-scoped auto-save status without leaking legacy unscoped
+ * status entries across different logged-in Instagram accounts.
+ */
+export function getAutoSaveStatus(
+  statuses: Record<string, AutoSaveAccountStatus> | undefined,
+  username: string,
+  ownerUserId?: string,
+): AutoSaveAccountStatus | undefined {
+  if (!statuses) return undefined;
+  const clean = normalizeUsername(username);
+  if (ownerUserId) {
+    return statuses[getAutoSaveStatusKey(clean, ownerUserId)];
+  }
+  return statuses[clean];
+}
+
 export function getTrackedUsersForAccount(
   downloads: Pick<DownloadSettings, 'autoSaveStoryUsers' | 'autoSaveStoryUsersByAccount'>,
   activeUserId?: string,
 ): string[] {
   const map = downloads.autoSaveStoryUsersByAccount;
-  if (activeUserId && map && Object.prototype.hasOwnProperty.call(map, activeUserId)) {
-    return normalizeTrackedUsers(map[activeUserId]);
+  if (activeUserId && map) {
+    if (Object.prototype.hasOwnProperty.call(map, activeUserId)) {
+      return normalizeTrackedUsers(map[activeUserId]);
+    }
+    // Once per-account tracking exists for ANY account, never leak legacy global
+    // `autoSaveStoryUsers` into another account that has not opted in.
+    if (Object.keys(map).length > 0) {
+      return [];
+    }
   }
   return normalizeTrackedUsers(downloads.autoSaveStoryUsers);
 }
@@ -81,9 +105,14 @@ export function setTrackedUsersForAccount(
   const nextMap: Record<string, string[]> = { ...(downloads.autoSaveStoryUsersByAccount ?? {}) };
   if (activeUserId) {
     nextMap[activeUserId] = cleanList;
+    // Retire legacy global list once scoped per-account storage is written
+    return {
+      autoSaveStoryUsers: [],
+      autoSaveStoryUsersByAccount: nextMap,
+    };
   }
   return {
-    autoSaveStoryUsers: activeUserId ? downloads.autoSaveStoryUsers : cleanList,
+    autoSaveStoryUsers: cleanList,
     autoSaveStoryUsersByAccount: nextMap,
   };
 }
