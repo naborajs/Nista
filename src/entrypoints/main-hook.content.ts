@@ -119,23 +119,124 @@ export default defineContentScript({
         if (typeof body === 'string') return body;
         if (body instanceof URLSearchParams) return body.toString();
         if (body instanceof FormData) {
-          const pairs: string[] = [];
+          const params = new URLSearchParams();
           body.forEach((v, k) => {
-            if (typeof v === 'string') pairs.push(`${k}=${v}`);
+            if (typeof v === 'string') params.append(k, v);
           });
-          return pairs.join('&');
+          return params.toString();
         }
         if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) {
           const view =
             body instanceof ArrayBuffer
               ? new Uint8Array(body)
               : new Uint8Array(body.buffer, body.byteOffset, body.byteLength);
-          return new TextDecoder('utf-8', { fatal: false }).decode(view.slice(0, 16384));
+          return new TextDecoder('utf-8', { fatal: false }).decode(view.slice(0, 65536));
         }
       } catch {
         // ignore decoding errors
       }
       return '';
+    };
+
+    const extractHeaderValue = (
+      headers: HeadersInit | Record<string, string> | undefined,
+      name: string,
+    ): string | undefined => {
+      if (!headers) return undefined;
+      const target = name.toLowerCase();
+      try {
+        if (headers instanceof Headers) {
+          return headers.get(name) || undefined;
+        }
+        if (Array.isArray(headers)) {
+          for (const entry of headers) {
+            if (Array.isArray(entry) && typeof entry[0] === 'string' && entry[0].toLowerCase() === target) {
+              return typeof entry[1] === 'string' && entry[1] ? entry[1] : undefined;
+            }
+          }
+          return undefined;
+        }
+        for (const [k, v] of Object.entries(headers)) {
+          if (k.toLowerCase() === target && typeof v === 'string' && v) {
+            return v;
+          }
+        }
+      } catch {
+        // ignore header read failures
+      }
+      return undefined;
+    };
+
+    const enrichGqlBodyForTemplate = (
+      bodyText: string,
+      friendlyHeader?: string,
+      lsdHeader?: string,
+    ): string => {
+      if (!friendlyHeader && !lsdHeader) return bodyText;
+      const trimmed = bodyText.trim();
+      if (!trimmed || trimmed.startsWith('{') || trimmed.startsWith('[')) {
+        return bodyText;
+      }
+      const extras: string[] = [];
+      if (friendlyHeader && !/(?:^|&)fb_api_req_friendly_name=/.test(bodyText)) {
+        extras.push(`fb_api_req_friendly_name=${encodeURIComponent(friendlyHeader)}`);
+      }
+      if (lsdHeader && !/(?:^|&)lsd=/.test(bodyText)) {
+        extras.push(`lsd=${encodeURIComponent(lsdHeader)}`);
+      }
+      if (!extras.length) return bodyText;
+      return bodyText ? `${bodyText}&${extras.join('&')}` : extras.join('&');
+    };
+
+    const splitJsonChunks = (raw: string): string[] => {
+      if (!raw) return [];
+      const cleaned = raw.replace(/^\s*for\s*\(\s*;\s*;\s*\)\s*;\s*/, '').trim();
+      if (!cleaned) return [];
+      if (cleaned.startsWith('{') || cleaned.startsWith('[')) {
+        // Fast path: single JSON payload (most REST & standard GraphQL responses)
+        if (!cleaned.includes('\n{')) return [cleaned];
+        // Handle Relay @defer/@stream newline-delimited JSON chunks
+        const lines = cleaned
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter(Boolean);
+        if (
+          lines.length > 1 &&
+          lines.every(
+            (l) => (l.startsWith('{') && l.endsWith('}')) || (l.startsWith('[') && l.endsWith(']')),
+          )
+        ) {
+          return lines;
+        }
+        return [cleaned];
+      }
+      return [];
+    };
+
+    const processHarvestResponse = (
+      url: string,
+      reqBodyText: string,
+      rawResponseText: string,
+      friendlyHeader?: string,
+      lsdHeader?: string,
+    ) => {
+      const chunks = splitJsonChunks(rawResponseText);
+      if (chunks.length === 0) return;
+      for (const chunk of chunks) {
+        harvestJsonPayload(url, chunk);
+      }
+      if (
+        /\/graphql/i.test(url) &&
+        (reqBodyText.includes('doc_id=') ||
+          reqBodyText.includes('"doc_id"') ||
+          url.includes('doc_id='))
+      ) {
+        const enrichedBody = enrichGqlBodyForTemplate(reqBodyText, friendlyHeader, lsdHeader);
+        const tpl = buildStoryGqlTemplateFromRequest(url, enrichedBody, rawResponseText);
+        if (tpl) {
+          emitMainToIso({ kind: 'story_gql_template', template: tpl });
+        }
+      }
     };
 
     const shouldAllowReadReceipt = (category: GhostCategory, threadId?: string): 'manual' | 'reply' | 'like' | null => {
@@ -406,6 +507,8 @@ export default defineContentScript({
         let url = '';
         let reqMethod = 'GET';
         let reqBodyText = '';
+        let friendlyHeader: string | undefined;
+        let lsdHeader: string | undefined;
         let blocked = false;
         try {
           url =
@@ -418,7 +521,28 @@ export default defineContentScript({
                   : String(input);
           const method = (init?.method || (input instanceof Request ? input.method : 'GET')).toUpperCase();
           reqMethod = method;
+          const reqHeaders = init?.headers ?? (input instanceof Request ? input.headers : undefined);
+          friendlyHeader =
+            extractHeaderValue(reqHeaders, 'x-fb-friendly-name') ||
+            (input instanceof Request ? extractHeaderValue(input.headers, 'x-fb-friendly-name') : undefined);
+          lsdHeader =
+            extractHeaderValue(reqHeaders, 'x-fb-lsd') ||
+            (input instanceof Request ? extractHeaderValue(input.headers, 'x-fb-lsd') : undefined);
           let bodyText = bodyToText(init?.body);
+          if (
+            !bodyText &&
+            init?.body instanceof Blob &&
+            method !== 'GET' &&
+            method !== 'HEAD' &&
+            init.body.size <= 262_144 &&
+            /\/graphql|\/api\/v1\//i.test(url)
+          ) {
+            try {
+              bodyText = await init.body.text();
+            } catch {
+              bodyText = '';
+            }
+          }
           const shouldCloneRequestBody =
             !bodyText &&
             input instanceof Request &&
@@ -437,10 +561,11 @@ export default defineContentScript({
             }
           }
           reqBodyText = bodyText;
+          const inspectBodyText = enrichGqlBodyForTemplate(bodyText, friendlyHeader);
 
           // Story Like auto-view: liking a story should naturally register a view so it never looks anomalous
           if (settings.enabled && settings.hideStorySeen && settings.autoViewOnStoryLike && method === 'POST') {
-            const likeCheck = isOutgoingStoryLikeHttp(url, bodyText);
+            const likeCheck = isOutgoingStoryLikeHttp(url, inspectBodyText);
             if (likeCheck.isLike) {
               allowStorySeenUntil = Date.now() + 10000;
               allowStorySeenReason = 'like';
@@ -456,14 +581,16 @@ export default defineContentScript({
 
           // Check if user just sent a DM reply -> grant scoped read-receipt token
           if (settings.autoMarkReadOnReply && method === 'POST') {
-            const sendCheck = isOutgoingDmSendHttp(url, bodyText);
+            const sendCheck = isOutgoingDmSendHttp(url, inspectBodyText);
             if (sendCheck.isSend) {
-              grantAllowToken(sendCheck.threadId, 15000, 'reply');
+              if (settings.enabled && settings.hideDmSeen) {
+                grantAllowToken(sendCheck.threadId, 15000, 'reply');
+              }
               emitMainToIso({ kind: 'reply_sent', threadId: sendCheck.threadId, at: Date.now() });
             }
           }
 
-          const hit = classifyOutgoingHttp(url, method, bodyText, settings);
+          const hit = classifyOutgoingHttp(url, method, inspectBodyText, settings);
           if (hit) {
             const allowedReason = shouldAllowReadReceipt(hit.category, hit.threadId);
             if (allowedReason) {
@@ -513,18 +640,12 @@ export default defineContentScript({
           ) {
             const ct = response.headers.get('content-type') || '';
             const cl = Number(response.headers.get('content-length') || '0');
-            if (ct.includes('json') && (!cl || cl <= 5_000_000)) {
+            if (/json|javascript|text\/plain/i.test(ct) && (!cl || cl <= 5_000_000)) {
               const cloned = response.clone();
               cloned
                 .text()
                 .then((txt) => {
-                  harvestJsonPayload(url, txt);
-                  if (/\/graphql/i.test(url) && (reqBodyText.includes('doc_id=') || url.includes('doc_id='))) {
-                    const tpl = buildStoryGqlTemplateFromRequest(url, reqBodyText, txt);
-                    if (tpl) {
-                      emitMainToIso({ kind: 'story_gql_template', template: tpl });
-                    }
-                  }
+                  processHarvestResponse(url, reqBodyText, txt, friendlyHeader, lsdHeader);
                 })
                 .catch(() => {});
             }
@@ -548,8 +669,12 @@ export default defineContentScript({
     // ─── 2. Frozen XMLHttpRequest hook ──────────────────────────────────────────
     try {
       const nativeOpen = XMLHttpRequest.prototype.open;
+      const nativeSetRequestHeader = XMLHttpRequest.prototype.setRequestHeader;
       const nativeSend = XMLHttpRequest.prototype.send;
-      const metaMap = new WeakMap<XMLHttpRequest, { url: string; method: string; bodyText?: string }>();
+      const metaMap = new WeakMap<
+        XMLHttpRequest,
+        { url: string; method: string; bodyText?: string; headers: Record<string, string> }
+      >();
       const harvestAttached = new WeakSet<XMLHttpRequest>();
 
       XMLHttpRequest.prototype.open = function (
@@ -558,8 +683,31 @@ export default defineContentScript({
         url: string | URL,
         ...rest: unknown[]
       ) {
-        metaMap.set(this, { url: String(url), method: String(method || 'GET').toUpperCase() });
+        metaMap.set(this, {
+          url: String(url),
+          method: String(method || 'GET').toUpperCase(),
+          headers: {},
+        });
         return nativeOpen.apply(this, [method, url, ...rest] as Parameters<typeof nativeOpen>);
+      };
+
+      XMLHttpRequest.prototype.setRequestHeader = function (
+        this: XMLHttpRequest,
+        name: string,
+        value: string,
+      ) {
+        try {
+          const meta = metaMap.get(this);
+          if (meta && name) {
+            const lower = name.toLowerCase();
+            if (lower === 'x-fb-friendly-name' || lower === 'x-fb-lsd') {
+              meta.headers[lower] = value;
+            }
+          }
+        } catch {
+          // ignore
+        }
+        return nativeSetRequestHeader.call(this, name, value);
       };
 
       XMLHttpRequest.prototype.send = function (
@@ -571,9 +719,10 @@ export default defineContentScript({
           if (meta) {
             const bodyText = bodyToText(body);
             meta.bodyText = bodyText;
+            const inspectBodyText = enrichGqlBodyForTemplate(bodyText, meta.headers['x-fb-friendly-name']);
 
             if (settings.enabled && settings.hideStorySeen && settings.autoViewOnStoryLike && meta.method === 'POST') {
-              const likeCheck = isOutgoingStoryLikeHttp(meta.url, bodyText);
+              const likeCheck = isOutgoingStoryLikeHttp(meta.url, inspectBodyText);
               if (likeCheck.isLike) {
                 allowStorySeenUntil = Date.now() + 10000;
                 allowStorySeenReason = 'like';
@@ -588,14 +737,16 @@ export default defineContentScript({
             }
 
             if (settings.autoMarkReadOnReply && meta.method === 'POST') {
-              const sendCheck = isOutgoingDmSendHttp(meta.url, bodyText);
+              const sendCheck = isOutgoingDmSendHttp(meta.url, inspectBodyText);
               if (sendCheck.isSend) {
-                grantAllowToken(sendCheck.threadId, 15000, 'reply');
+                if (settings.enabled && settings.hideDmSeen) {
+                  grantAllowToken(sendCheck.threadId, 15000, 'reply');
+                }
                 emitMainToIso({ kind: 'reply_sent', threadId: sendCheck.threadId, at: Date.now() });
               }
             }
 
-            const hit = classifyOutgoingHttp(meta.url, meta.method, bodyText, settings);
+            const hit = classifyOutgoingHttp(meta.url, meta.method, inspectBodyText, settings);
             if (hit) {
               const allowedReason = shouldAllowReadReceipt(hit.category, hit.threadId);
               if (allowedReason) {
@@ -653,22 +804,23 @@ export default defineContentScript({
                   const activeMeta = metaMap.get(this);
                   if (!activeMeta || !/\/api\/v1\/|\/graphql/i.test(activeMeta.url)) return;
                   if (this.responseType === '' || this.responseType === 'text') {
-                    if (typeof this.responseText === 'string' && this.responseText.startsWith('{')) {
-                      harvestJsonPayload(activeMeta.url, this.responseText);
-                      if (
-                        /\/graphql/i.test(activeMeta.url) &&
-                        (activeMeta.bodyText?.includes('doc_id=') || activeMeta.url.includes('doc_id='))
-                      ) {
-                        const tpl = buildStoryGqlTemplateFromRequest(
-                          activeMeta.url,
-                          activeMeta.bodyText || '',
-                          this.responseText,
-                        );
-                        if (tpl) {
-                          emitMainToIso({ kind: 'story_gql_template', template: tpl });
-                        }
-                      }
+                    if (typeof this.responseText === 'string' && this.responseText.length >= 20) {
+                      processHarvestResponse(
+                        activeMeta.url,
+                        activeMeta.bodyText || '',
+                        this.responseText,
+                        activeMeta.headers['x-fb-friendly-name'],
+                        activeMeta.headers['x-fb-lsd'],
+                      );
                     }
+                  } else if (this.responseType === 'json' && this.response && typeof this.response === 'object') {
+                    processHarvestResponse(
+                      activeMeta.url,
+                      activeMeta.bodyText || '',
+                      JSON.stringify(this.response),
+                      activeMeta.headers['x-fb-friendly-name'],
+                      activeMeta.headers['x-fb-lsd'],
+                    );
                   }
                 } catch {
                   // ignore
