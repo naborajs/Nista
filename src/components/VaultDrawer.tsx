@@ -27,11 +27,18 @@ import {
   X,
 } from 'lucide-react';
 import {
+  countSavedStoriesToday,
   formatAutoSaveStatusLine,
   getAutoSaveStatusKey,
   getTrackedUsersForAccount,
   normalizeUsername,
 } from '../shared/autosave';
+import {
+  getRememberedFolderStatus,
+  isDirectoryPickerSupported,
+  regrantRememberedFolderPermission,
+  type FolderPermissionState,
+} from '../features/folder-writer';
 import {
   buildStructuredPath,
   formatBytes,
@@ -300,6 +307,11 @@ export const VaultDrawer: React.FC<Props> = ({
   const [allDownloads, setDownloads] = useState<DownloadLogEntry[]>([]);
   const [autoSaved, setAutoSaved] = useState<AutoSavedStoryRecord[]>([]);
   const [autoStatuses, setAutoStatuses] = useState<Record<string, AutoSaveAccountStatus>>({});
+  const [folderName, setFolderName] = useState<string | null>(null);
+  const [folderPerm, setFolderPerm] = useState<FolderPermissionState>('none');
+  const [confirmClear, setConfirmClear] = useState<
+    null | 'deleted' | 'viewers' | 'stories' | 'downloads' | 'autosave' | 'pinned' | 'media'
+  >(null);
   const [storageStats, setStorageStats] = useState<VaultStorageStats | null>(null);
   const [replies, setReplies] = useState<QuickReplyTemplate[]>([]);
   const [notes, setNotes] = useState<ContactNote[]>([]);
@@ -319,6 +331,7 @@ export const VaultDrawer: React.FC<Props> = ({
 
   useEffect(() => {
     setSelectedKeys(new Set());
+    setConfirmClear(null);
     if (rememberTab) saveVaultPrefs({ lastTab: tab });
   }, [tab, rememberTab]);
 
@@ -353,6 +366,12 @@ export const VaultDrawer: React.FC<Props> = ({
     setDownloads(dlRes?.ok && dlRes.log ? dlRes.log : []);
     setAutoSaved(autoRes?.ok && Array.isArray(autoRes.saved) ? autoRes.saved : []);
     setAutoStatuses(autoRes?.ok && autoRes.statuses ? autoRes.statuses : {});
+    if (isDirectoryPickerSupported()) {
+      void getRememberedFolderStatus().then((st) => {
+        setFolderName(st.name);
+        setFolderPerm(st.permission);
+      });
+    }
     setStorageStats(stats);
     setReplies(r);
     setNotes(n);
@@ -710,8 +729,13 @@ export const VaultDrawer: React.FC<Props> = ({
   const autoSaveErrors = trackedForActive.filter((u) => {
     const key = normalizeUsername(u);
     const st = autoStatuses[getAutoSaveStatusKey(key, activeAccountId)] || autoStatuses[key];
-    return st?.lastResult === 'error';
+    return st?.lastResult === 'error' || st?.lastResult === 'needs_permission';
   });
+  const autoSaveTodayTotal = trackedForActive.reduce(
+    (sum, u) => sum + countSavedStoriesToday(autoSaved, u, Date.now(), timeZone),
+    0,
+  );
+  const needsFolderAllow = Boolean(folderName && folderPerm !== 'granted');
 
   const canExportCsv = ['deleted', 'viewers', 'stories', 'downloads', 'pinned'].includes(tab);
 
@@ -950,13 +974,35 @@ export const VaultDrawer: React.FC<Props> = ({
                 </div>
 
                 {/* Critical Alerts */}
-                {(autoSaveErrors.length > 0 || viewerInsights.unlikedCount > 0 || deletedTodayCount > 0) && (
-                  <div className="nista-card" style={{ borderColor: 'rgba(244,63,94,0.4)' }}>
+                {(autoSaveErrors.length > 0 || needsFolderAllow || viewerInsights.unlikedCount > 0 || deletedTodayCount > 0) && (
+                  <div className="nista-card" style={{ borderColor: 'var(--n-danger)' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700, fontSize: 12, marginBottom: 8 }}>
-                      <AlertTriangle size={13} color="#f43f5e" />
+                      <AlertTriangle size={13} style={{ color: 'var(--n-danger)' }} />
                       <span>Critical Highlights</span>
                     </div>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12 }}>
+                      {needsFolderAllow && (
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                          <span>Download folder "{folderName}/" needs permission to resume silent auto-save after restart.</span>
+                          <button
+                            type="button"
+                            className="nista-btn primary"
+                            style={{ padding: '3px 9px', flexShrink: 0 }}
+                            onClick={async () => {
+                              const res = await regrantRememberedFolderPermission();
+                              if (res.status === 'granted') {
+                                setFolderName(res.handle.name);
+                                setFolderPerm('granted');
+                                onToast(`Folder "${res.handle.name}/" unlocked.`);
+                              } else {
+                                onToast('Folder permission was not granted.', true);
+                              }
+                            }}
+                          >
+                            ALLOW
+                          </button>
+                        </div>
+                      )}
                       {deletedTodayCount > 0 && (
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                           <span>{deletedTodayCount} message{deletedTodayCount > 1 ? 's' : ''} unsent today across {deletedThreads.length} chat{deletedThreads.length > 1 ? 's' : ''}.</span>
@@ -1060,11 +1106,39 @@ export const VaultDrawer: React.FC<Props> = ({
                 </div>
 
                 {/* Tracked Auto-Save Health */}
-                {trackedForActive.length > 0 && (
+                {(trackedForActive.length > 0 || folderName) && (
                   <div className="nista-card" style={{ marginBottom: 0 }}>
-                    <div style={{ fontWeight: 700, fontSize: 12.5, marginBottom: 8 }}>
-                      Auto-Save Status {activeUsername ? `(@${activeUsername})` : ''}
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+                      <div style={{ fontWeight: 700, fontSize: 12.5 }}>
+                        Auto-Save Status{' '}
+                        {activeUsername
+                          ? activeAccountId
+                            ? `(@${activeUsername} · ID ${activeAccountId})`
+                            : `(@${activeUsername})`
+                          : activeAccountId
+                            ? `(ID ${activeAccountId})`
+                            : ''}
+                      </div>
+                      <span className="nista-muted" style={{ fontSize: 10.5 }}>
+                        {autoSaveTodayTotal} saved today
+                      </span>
                     </div>
+                    {isDirectoryPickerSupported() && (
+                      <div
+                        style={{
+                          fontSize: 11,
+                          marginBottom: trackedForActive.length > 0 ? 8 : 0,
+                          color: needsFolderAllow ? 'var(--n-danger)' : 'var(--n-muted)',
+                        }}
+                      >
+                        Folder:{' '}
+                        {folderName
+                          ? folderPerm === 'granted'
+                            ? `${folderName}/ (silent auto-save active)`
+                            : `${folderName}/ — ALLOW required after restart`
+                          : 'Default Downloads/Nista/'}
+                      </div>
+                    )}
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
                       {trackedForActive.map((u) => {
                         const key = normalizeUsername(u);
@@ -1072,8 +1146,16 @@ export const VaultDrawer: React.FC<Props> = ({
                         return (
                           <div key={u} style={{ display: 'flex', justifyContent: 'space-between', gap: 8, fontSize: 11.5 }}>
                             <strong>@{key}</strong>
-                            <span style={{ color: st?.lastResult === 'error' ? 'var(--n-danger)' : 'var(--n-muted)', textAlign: 'right' }}>
-                              {formatAutoSaveStatusLine(st, autoSaved, key)}
+                            <span
+                              style={{
+                                color:
+                                  st?.lastResult === 'error' || st?.lastResult === 'needs_permission'
+                                    ? 'var(--n-danger)'
+                                    : 'var(--n-muted)',
+                                textAlign: 'right',
+                              }}
+                            >
+                              {formatAutoSaveStatusLine(st, autoSaved, key, timeZone)}
                             </span>
                           </div>
                         );
@@ -1109,20 +1191,36 @@ export const VaultDrawer: React.FC<Props> = ({
                     ))}
                   </div>
                   {deleted.length > 0 && (
-                    <button
-                      type="button"
-                      className="nista-btn danger"
-                      onClick={async () => {
-                        await clearVaultMessages();
-                        setSelectedKeys(new Set());
-                        setSelectedThreadId('all');
-                        window.dispatchEvent(new CustomEvent('nista:counts-changed'));
-                        await refresh();
-                        onToast('Cleared DM vault.');
-                      }}
-                    >
-                      <Trash2 size={12} /> Clear All
-                    </button>
+                    confirmClear === 'deleted' ? (
+                      <div style={{ display: 'inline-flex', gap: 5, flexShrink: 0 }}>
+                        <button
+                          type="button"
+                          className="nista-btn danger"
+                          onClick={async () => {
+                            await clearVaultMessages();
+                            setConfirmClear(null);
+                            setSelectedKeys(new Set());
+                            setSelectedThreadId('all');
+                            window.dispatchEvent(new CustomEvent('nista:counts-changed'));
+                            await refresh();
+                            onToast('Cleared DM vault.');
+                          }}
+                        >
+                          Confirm Clear All
+                        </button>
+                        <button type="button" className="nista-btn" onClick={() => setConfirmClear(null)}>
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        className="nista-btn danger"
+                        onClick={() => setConfirmClear('deleted')}
+                      >
+                        <Trash2 size={12} /> Clear All
+                      </button>
+                    )
                   )}
                 </div>
 
@@ -1265,19 +1363,36 @@ export const VaultDrawer: React.FC<Props> = ({
                     </button>
                   </div>
                   {viewers.length > 0 && (
-                    <button
-                      type="button"
-                      className="nista-btn danger"
-                      onClick={async () => {
-                        await clearStoryViewers();
-                        setSelectedStoryId('all');
-                        setSelectedKeys(new Set());
-                        await refresh();
-                        onToast('Cleared Story Viewers log.');
-                      }}
-                    >
-                      <Trash2 size={12} /> Clear All
-                    </button>
+                    confirmClear === 'viewers' ? (
+                      <div style={{ display: 'inline-flex', gap: 5, flexShrink: 0 }}>
+                        <button
+                          type="button"
+                          className="nista-btn danger"
+                          onClick={async () => {
+                            await clearStoryViewers();
+                            setConfirmClear(null);
+                            setSelectedStoryId('all');
+                            setSelectedKeys(new Set());
+                            window.dispatchEvent(new CustomEvent('nista:counts-changed'));
+                            await refresh();
+                            onToast('Cleared Story Viewers log.');
+                          }}
+                        >
+                          Confirm Clear All
+                        </button>
+                        <button type="button" className="nista-btn" onClick={() => setConfirmClear(null)}>
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        className="nista-btn danger"
+                        onClick={() => setConfirmClear('viewers')}
+                      >
+                        <Trash2 size={12} /> Clear All
+                      </button>
+                    )
                   )}
                 </div>
 
@@ -1436,18 +1551,35 @@ export const VaultDrawer: React.FC<Props> = ({
               <>
                 <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 8 }}>
                   {stories.length > 0 && (
-                    <button
-                      type="button"
-                      className="nista-btn danger"
-                      onClick={async () => {
-                        await clearStoryHistory();
-                        setSelectedKeys(new Set());
-                        await refresh();
-                        onToast('Cleared Ghost Story history.');
-                      }}
-                    >
-                      <Trash2 size={12} /> Clear All
-                    </button>
+                    confirmClear === 'stories' ? (
+                      <div style={{ display: 'inline-flex', gap: 5, flexShrink: 0 }}>
+                        <button
+                          type="button"
+                          className="nista-btn danger"
+                          onClick={async () => {
+                            await clearStoryHistory();
+                            setConfirmClear(null);
+                            setSelectedKeys(new Set());
+                            window.dispatchEvent(new CustomEvent('nista:counts-changed'));
+                            await refresh();
+                            onToast('Cleared Ghost Story history.');
+                          }}
+                        >
+                          Confirm Clear All
+                        </button>
+                        <button type="button" className="nista-btn" onClick={() => setConfirmClear(null)}>
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        className="nista-btn danger"
+                        onClick={() => setConfirmClear('stories')}
+                      >
+                        <Trash2 size={12} /> Clear All
+                      </button>
+                    )
                   )}
                 </div>
                 {filteredStories.length === 0 ? (
@@ -1503,19 +1635,35 @@ export const VaultDrawer: React.FC<Props> = ({
                       Total logged: {downloads.length}{totalDownloadBytes ? ` · ${formatBytes(totalDownloadBytes)}` : ''}
                     </div>
                     {downloads.length > 0 && (
-                      <button
-                        type="button"
-                        className="nista-btn danger"
-                        onClick={async () => {
-                          await safeSendBg({ type: 'NISTA_CLEAR_DOWNLOAD_LOG' });
-                          setSelectedKeys(new Set());
-                          window.dispatchEvent(new CustomEvent('nista:counts-changed'));
-                          await refresh();
-                          onToast('Cleared download log.');
-                        }}
-                      >
-                        <Trash2 size={12} /> Clear All
-                      </button>
+                      confirmClear === 'downloads' ? (
+                        <div style={{ display: 'inline-flex', gap: 5, flexShrink: 0 }}>
+                          <button
+                            type="button"
+                            className="nista-btn danger"
+                            onClick={async () => {
+                              await safeSendBg({ type: 'NISTA_CLEAR_DOWNLOAD_LOG' });
+                              setConfirmClear(null);
+                              setSelectedKeys(new Set());
+                              window.dispatchEvent(new CustomEvent('nista:counts-changed'));
+                              await refresh();
+                              onToast('Cleared download log (files on disk untouched).');
+                            }}
+                          >
+                            Confirm Clear All
+                          </button>
+                          <button type="button" className="nista-btn" onClick={() => setConfirmClear(null)}>
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          className="nista-btn danger"
+                          onClick={() => setConfirmClear('downloads')}
+                        >
+                          <Trash2 size={12} /> Clear All
+                        </button>
+                      )
                     )}
                   </div>
 
@@ -1523,18 +1671,40 @@ export const VaultDrawer: React.FC<Props> = ({
                     <div className="nista-card" style={{ marginBottom: 10 }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
                         <strong style={{ fontSize: 12 }}>Auto-saved stories ({autoSaved.length})</strong>
-                        <button
-                          type="button"
-                          className="nista-btn danger"
-                          style={{ padding: '3px 8px', fontSize: 10.5 }}
-                          onClick={async () => {
-                            await safeSendBg({ type: 'NISTA_AUTOSAVE_CLEAR_HISTORY' });
-                            await refresh();
-                            onToast('Cleared auto-save log.');
-                          }}
-                        >
-                          Reset
-                        </button>
+                        {confirmClear === 'autosave' ? (
+                          <div style={{ display: 'inline-flex', gap: 5, flexShrink: 0 }}>
+                            <button
+                              type="button"
+                              className="nista-btn danger"
+                              style={{ padding: '3px 8px', fontSize: 10.5 }}
+                              onClick={async () => {
+                                await safeSendBg({ type: 'NISTA_AUTOSAVE_CLEAR_HISTORY' });
+                                setConfirmClear(null);
+                                await refresh();
+                                onToast('Cleared auto-save log & check errors (tracked users kept).');
+                              }}
+                            >
+                              Confirm Reset
+                            </button>
+                            <button
+                              type="button"
+                              className="nista-btn"
+                              style={{ padding: '3px 8px', fontSize: 10.5 }}
+                              onClick={() => setConfirmClear(null)}
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            className="nista-btn danger"
+                            style={{ padding: '3px 8px', fontSize: 10.5 }}
+                            onClick={() => setConfirmClear('autosave')}
+                          >
+                            Reset
+                          </button>
+                        )}
                       </div>
                       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
                         {autoSummary.map(([user, info]) => (
@@ -1589,19 +1759,35 @@ export const VaultDrawer: React.FC<Props> = ({
               <>
                 <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 8 }}>
                   {pinned.length > 0 && (
-                    <button
-                      type="button"
-                      className="nista-btn danger"
-                      onClick={async () => {
-                        await clearPinnedItems();
-                        setSelectedKeys(new Set());
-                        window.dispatchEvent(new CustomEvent('nista:counts-changed'));
-                        await refresh();
-                        onToast('Cleared all pinned items.');
-                      }}
-                    >
-                      <Trash2 size={12} /> Clear Pinned
-                    </button>
+                    confirmClear === 'pinned' ? (
+                      <div style={{ display: 'inline-flex', gap: 5, flexShrink: 0 }}>
+                        <button
+                          type="button"
+                          className="nista-btn danger"
+                          onClick={async () => {
+                            await clearPinnedItems();
+                            setConfirmClear(null);
+                            setSelectedKeys(new Set());
+                            window.dispatchEvent(new CustomEvent('nista:counts-changed'));
+                            await refresh();
+                            onToast('Cleared all pinned items.');
+                          }}
+                        >
+                          Confirm Clear Pinned
+                        </button>
+                        <button type="button" className="nista-btn" onClick={() => setConfirmClear(null)}>
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        className="nista-btn danger"
+                        onClick={() => setConfirmClear('pinned')}
+                      >
+                        <Trash2 size={12} /> Clear Pinned
+                      </button>
+                    )
                   )}
                 </div>
                 {filteredPinned.length === 0 ? (
@@ -1638,7 +1824,7 @@ export const VaultDrawer: React.FC<Props> = ({
                           <button type="button" className="nista-btn" style={{ padding: '5px 9px' }} onClick={() => safeSendBg({ type: 'NISTA_OPEN_TAB', url: p.postUrl })}>
                             <ExternalLink size={12} /> Open
                           </button>
-                          {p.mediaUrl && !p.mediaUrl.startsWith('blob:') && (
+                          {p.mediaUrl && /^https?:\/\//i.test(p.mediaUrl) && (
                             <button
                               type="button"
                               className="nista-btn"
@@ -1861,19 +2047,90 @@ export const VaultDrawer: React.FC<Props> = ({
                 </div>
 
                 <div className="nista-card" style={{ marginBottom: 0 }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
                     <strong style={{ fontSize: 12.5 }}>Local Storage Inspector (IndexedDB v6)</strong>
-                    <button
-                      type="button"
-                      className="nista-btn"
-                      onClick={async () => {
-                        await clearMediaBlobCache();
-                        await refresh();
-                        onToast('Cleared cached media blobs.');
-                      }}
-                    >
-                      Clear Media Cache
-                    </button>
+                    <div style={{ display: 'inline-flex', gap: 6, flexWrap: 'wrap' }}>
+                      {confirmClear === 'media' ? (
+                        <>
+                          <button
+                            type="button"
+                            className="nista-btn danger"
+                            onClick={async () => {
+                              await clearMediaBlobCache();
+                              setConfirmClear(null);
+                              await refresh();
+                              onToast('Cleared cached media blobs.');
+                            }}
+                          >
+                            Confirm Clear Cache
+                          </button>
+                          <button type="button" className="nista-btn" onClick={() => setConfirmClear(null)}>
+                            Cancel
+                          </button>
+                        </>
+                      ) : confirmClear === 'autosave' ? (
+                        <>
+                          <button
+                            type="button"
+                            className="nista-btn danger"
+                            onClick={async () => {
+                              await safeSendBg({ type: 'NISTA_AUTOSAVE_CLEAR_HISTORY' });
+                              setConfirmClear(null);
+                              await refresh();
+                              onToast('Reset auto-save check state & history.');
+                            }}
+                          >
+                            Confirm Reset Auto-Save
+                          </button>
+                          <button type="button" className="nista-btn" onClick={() => setConfirmClear(null)}>
+                            Cancel
+                          </button>
+                        </>
+                      ) : confirmClear === 'downloads' ? (
+                        <>
+                          <button
+                            type="button"
+                            className="nista-btn danger"
+                            onClick={async () => {
+                              await safeSendBg({ type: 'NISTA_CLEAR_DOWNLOAD_LOG' });
+                              setConfirmClear(null);
+                              window.dispatchEvent(new CustomEvent('nista:counts-changed'));
+                              await refresh();
+                              onToast('Cleared download log (files on disk untouched).');
+                            }}
+                          >
+                            Confirm Clear Log
+                          </button>
+                          <button type="button" className="nista-btn" onClick={() => setConfirmClear(null)}>
+                            Cancel
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            className="nista-btn"
+                            onClick={() => setConfirmClear('media')}
+                          >
+                            Clear Media Cache
+                          </button>
+                          <button
+                            type="button"
+                            className="nista-btn"
+                            onClick={() => setConfirmClear('autosave')}
+                          >
+                            Reset Auto-Save Log
+                          </button>
+                          <button
+                            type="button"
+                            className="nista-btn"
+                            onClick={() => setConfirmClear('downloads')}
+                          >
+                            Clear Download Log
+                          </button>
+                        </>
+                      )}
+                    </div>
                   </div>
                   {storageStats ? (
                     <div className="nista-vault-kpi-grid">
