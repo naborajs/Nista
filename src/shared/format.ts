@@ -169,9 +169,15 @@ export function sanitizeFolderName(name: string): string {
 }
 
 export function guessExtension(url: string, kind: 'image' | 'video' | 'audio' | 'zip'): string {
+  const allowedByKind: Record<'image' | 'video' | 'audio' | 'zip', string[]> = {
+    video: ['.mp4', '.webm', '.mov', '.m4v'],
+    image: ['.jpg', '.jpeg', '.png', '.webp'],
+    audio: ['.m4a', '.mp3', '.ogg', '.wav'],
+    zip: ['.zip'],
+  };
   try {
     const pathname = new URL(url).pathname.toLowerCase();
-    for (const ext of ['.mp4', '.webm', '.jpg', '.jpeg', '.png', '.webp', '.m4a', '.mp3', '.zip']) {
+    for (const ext of allowedByKind[kind]) {
       if (pathname.endsWith(ext)) return ext.slice(1);
     }
   } catch {
