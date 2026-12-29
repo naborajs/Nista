@@ -193,10 +193,20 @@ export async function acquireBulkDownloadDirectory(options?: {
   }
 }
 
-async function fetchMediaBlob(url: string): Promise<Blob> {
+async function fetchMediaBlob(
+  url: string,
+  expectedKind?: 'image' | 'video' | 'audio',
+): Promise<Blob> {
+  const validateBlob = (blob: Blob): Blob => {
+    if (blob.size === 0) throw new Error('Empty media response (0 bytes).');
+    if (expectedKind === 'video' && /text\/html/i.test(blob.type || '')) {
+      throw new Error('Instagram returned an HTML page instead of video.');
+    }
+    return blob;
+  };
   try {
     const resp = await fetch(url, { credentials: 'omit' });
-    if (resp.ok) return await resp.blob();
+    if (resp.ok) return validateBlob(await resp.blob());
   } catch {
     // Fall back to extension background fetch to bypass page CORS restrictions
   }
@@ -208,7 +218,7 @@ async function fetchMediaBlob(url: string): Promise<Blob> {
     throw new Error(bgRes?.error || 'Could not fetch media file.');
   }
   const dataResp = await fetch(bgRes.dataUrl);
-  return await dataResp.blob();
+  return validateBlob(await dataResp.blob());
 }
 
 function splitCleanFilename(rawName: string): { base: string; ext: string } {
@@ -232,7 +242,8 @@ async function getUniqueFileHandle(
     try {
       await dir.getFileHandle(candidate, { create: false });
       // File already exists; pick next index so nothing is silently overwritten
-    } catch {
+    } catch (err) {
+      if ((err as Error)?.name !== 'NotFoundError') throw err;
       const handle = await dir.getFileHandle(candidate, { create: true });
       return { handle, finalName: candidate };
     }
@@ -272,11 +283,12 @@ export async function saveBatchToDirectoryHandle(
   }
 
   let saved = 0;
+  let lastError: string | undefined;
   for (let i = 0; i < items.length; i += 1) {
     if (options.signal?.aborted) break;
     const item = items[i]!;
     try {
-      const blob = await fetchMediaBlob(item.url);
+      const blob = await fetchMediaBlob(item.url, item.kind);
       const relFolder = [options.rootFolder, item.subfolder].filter(Boolean).join('/');
       const targetDir = relFolder ? await ensureNestedSubdir(dirHandle, relFolder) : dirHandle;
       const { handle: fileHandle, finalName } = await getUniqueFileHandle(targetDir, item.filename);
@@ -300,8 +312,8 @@ export async function saveBatchToDirectoryHandle(
         username: options.username,
         fileSize: blob.size,
       } satisfies BgMessage);
-    } catch {
-      // Skip individual unreachable file and continue saving the rest
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
     }
   }
 
@@ -310,7 +322,9 @@ export async function saveBatchToDirectoryHandle(
       ok: false,
       count: 0,
       folderName: dirHandle.name,
-      error: 'Could not save any files to the selected folder.',
+      error: lastError
+        ? `Could not save files to ${dirHandle.name}: ${lastError}`
+        : 'Could not save any files to the selected folder.',
     };
   }
   return { ok: true, count: saved, folderName: dirHandle.name };
@@ -334,7 +348,7 @@ export async function tryWriteAutoSaveToRememberedFolder(item: {
     const perm = await existing.queryPermission?.({ mode: 'readwrite' }).catch(() => 'denied' as const);
     if (perm !== 'granted') return { ok: false, reason: 'no_permission' };
 
-    const blob = await fetchMediaBlob(item.url);
+    const blob = await fetchMediaBlob(item.url, item.kind);
     const targetDir = item.category ? await ensureNestedSubdir(existing, item.category) : existing;
     const { handle: fileHandle, finalName } = await getUniqueFileHandle(targetDir, item.filename);
     const writable = await fileHandle.createWritable();
@@ -356,6 +370,21 @@ export async function tryWriteAutoSaveToRememberedFolder(item: {
     } satisfies BgMessage);
     return { ok: true, path: displayPath };
   } catch (err) {
+    const name = (err as Error)?.name || '';
+    if (name === 'NotAllowedError' || name === 'SecurityError') {
+      return {
+        ok: false,
+        reason: 'no_permission',
+        error: 'Download folder permission expired or denied.',
+      };
+    }
+    if (name === 'NotFoundError') {
+      return {
+        ok: false,
+        reason: 'no_folder',
+        error: 'Remembered download folder was moved or deleted.',
+      };
+    }
     return {
       ok: false,
       reason: 'error',
