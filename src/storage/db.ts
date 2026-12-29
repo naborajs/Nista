@@ -191,6 +191,8 @@ export async function upsertVaultMessages(messages: VaultMessage[]): Promise<voi
       await tx.store.put({
         ...existing,
         ...msg,
+        senderUsername: msg.senderUsername || existing.senderUsername,
+        ownerUserId: msg.ownerUserId || existing.ownerUserId,
         text: msg.text || existing.text,
         mediaUrl: msg.mediaUrl || existing.mediaUrl,
         mediaBlobKey: existing.mediaBlobKey || msg.mediaBlobKey,
@@ -330,6 +332,7 @@ export async function upsertStoryViewers(
   viewers: Omit<StoryViewerRecord, 'key' | 'firstDetectedAt' | 'lastDetectedAt'>[],
 ): Promise<{ added: number; unliked: number }> {
   if (!viewers.length) return { added: 0, unliked: 0 };
+  const cleanStoryId = (storyId || '').trim().split('_')[0] || (storyId || '').trim();
   const db = await getDb();
   const tx = db.transaction('story_viewers', 'readwrite');
   const now = Date.now();
@@ -337,7 +340,7 @@ export async function upsertStoryViewers(
   let unlikedCount = 0;
 
   for (const v of viewers) {
-    const key = `${storyId}_${v.viewerId}`;
+    const key = `${cleanStoryId}_${v.viewerId}`;
     const existing = await tx.store.get(key);
     if (existing) {
       const wasLiked = existing.liked;
@@ -358,6 +361,7 @@ export async function upsertStoryViewers(
 
       await tx.store.put({
         ...existing,
+        storyId: cleanStoryId,
         username: v.username || existing.username,
         fullName: v.fullName || existing.fullName,
         avatarUrl: v.avatarUrl || existing.avatarUrl,
@@ -372,11 +376,12 @@ export async function upsertStoryViewers(
       newlyAdded += 1;
       await tx.store.put({
         key,
-        storyId,
+        storyId: cleanStoryId,
         viewerId: v.viewerId,
         username: v.username,
         fullName: v.fullName,
         avatarUrl: v.avatarUrl,
+        ownerUserId: v.ownerUserId,
         liked: Boolean(v.liked),
         likedAt: v.liked ? now : undefined,
         firstDetectedAt: now,
@@ -418,6 +423,11 @@ export async function upsertMediaMetaBatch(items: MediaMeta[]): Promise<void> {
       takenAt: item.takenAt || prev?.takenAt,
       caption: item.caption || prev?.caption,
       username: item.username || prev?.username,
+      userId: item.userId || prev?.userId,
+      isStory: item.isStory || prev?.isStory,
+      isReel: item.isReel || prev?.isReel,
+      isCarousel: item.isCarousel || prev?.isCarousel,
+      hasAudio: item.hasAudio || prev?.hasAudio,
     });
   }
   await tx.done;
@@ -516,15 +526,28 @@ export async function getPinnedCount(): Promise<number> {
   return db.count('pinned_items');
 }
 
+function normalizeStoryId(storyId: string): string {
+  const trimmed = (storyId || '').trim();
+  return trimmed.split('_')[0] || trimmed;
+}
+
 export async function isStoryAutoSaved(storyId: string): Promise<boolean> {
   const db = await getDb();
-  return Boolean(await db.get('auto_saved_stories', storyId));
+  const normalized = normalizeStoryId(storyId);
+  if (normalized && (await db.get('auto_saved_stories', normalized))) {
+    return true;
+  }
+  if (storyId && storyId !== normalized) {
+    return Boolean(await db.get('auto_saved_stories', storyId));
+  }
+  return false;
 }
 
 export async function markStoryAutoSaved(record: AutoSavedStoryRecord): Promise<void> {
   const db = await getDb();
   await db.put('auto_saved_stories', {
     ...record,
+    storyId: normalizeStoryId(record.storyId),
     username: record.username.toLowerCase(),
   });
 }
@@ -640,8 +663,12 @@ export async function deleteMessagesByIds(ids: string[]): Promise<void> {
   const db = await getDb();
   const tx = db.transaction(['messages', 'media_blobs'], 'readwrite');
   for (const id of ids) {
+    const existing = await tx.objectStore('messages').get(id);
     await tx.objectStore('messages').delete(id);
     await tx.objectStore('media_blobs').delete(id);
+    if (existing?.mediaBlobKey && existing.mediaBlobKey !== id) {
+      await tx.objectStore('media_blobs').delete(existing.mediaBlobKey);
+    }
   }
   await tx.done;
 }
