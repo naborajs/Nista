@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Download,
   ExternalLink,
@@ -33,6 +33,24 @@ export const Lightbox: React.FC<Props> = ({ payload, onClose, onDownload, onOpen
   const [viewMode, setViewMode] = useState<'image' | 'video'>(
     payload.videoUrl ? 'video' : 'image',
   );
+  const [mediaError, setMediaError] = useState(false);
+
+  useEffect(() => {
+    setZoom(1);
+    setViewMode(payload.videoUrl ? 'video' : 'image');
+    setMediaError(false);
+  }, [payload.imageUrl, payload.videoUrl]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [onClose]);
 
   const rawExternal = viewMode === 'video' ? payload.videoUrl || payload.imageUrl : payload.imageUrl || payload.videoUrl;
   const externalUrl = isNonBlobHttpUrl(rawExternal)
@@ -92,17 +110,21 @@ export const Lightbox: React.FC<Props> = ({ payload, onClose, onDownload, onOpen
             </>
           )}
 
-          {(payload.imageUrl || payload.videoUrl) && (
+          {payload.imageUrl && payload.ctx && (
             <button type="button" className="nista-btn primary" onClick={() => onDownload('photo')}>
               <ImageIcon size={14} /> Save Photo
             </button>
           )}
-          {payload.videoUrl && (
-            <button type="button" className="nista-btn" onClick={() => onDownload('video')}>
+          {payload.videoUrl && payload.ctx && (
+            <button
+              type="button"
+              className={`nista-btn ${!payload.imageUrl ? 'primary' : ''}`}
+              onClick={() => onDownload('video')}
+            >
               <Film size={14} /> Save Video
             </button>
           )}
-          {payload.audioUrl && (
+          {payload.audioUrl && payload.ctx && (
             <button type="button" className="nista-btn" onClick={() => onDownload('audio')}>
               <Music size={14} /> Audio
             </button>
@@ -117,20 +139,29 @@ export const Lightbox: React.FC<Props> = ({ payload, onClose, onDownload, onOpen
               <ExternalLink size={14} /> New Tab
             </button>
           )}
-          <button type="button" className="nista-btn" onClick={onClose} title="Close">
+          <button type="button" className="nista-btn" onClick={onClose} title="Close" aria-label="Close lightbox">
             <X size={15} />
           </button>
         </div>
       </div>
 
       <div className="nista-lightbox-stage" onClick={(e) => e.stopPropagation()}>
-        {viewMode === 'video' && payload.videoUrl ? (
-          <video src={payload.videoUrl} controls autoPlay playsInline />
+        {mediaError ? (
+          <div className="nista-muted">Could not load preview media (expired link or network error).</div>
+        ) : viewMode === 'video' && payload.videoUrl ? (
+          <video
+            src={payload.videoUrl}
+            controls
+            autoPlay
+            playsInline
+            onError={() => setMediaError(true)}
+          />
         ) : payload.imageUrl ? (
           <img
             src={payload.imageUrl}
             alt={payload.title}
             style={{ transform: `scale(${zoom})`, transformOrigin: 'center center' }}
+            onError={() => setMediaError(true)}
           />
         ) : (
           <div className="nista-muted">No preview URL available.</div>
