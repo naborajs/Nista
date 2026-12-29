@@ -6,6 +6,7 @@ import {
   extractIsPrivateForUser,
   extractStoriesFromGraphql,
   extractStoriesFromHtml,
+  getAutoSaveStatus,
   getAutoSaveStatusKey,
   getTrackedUsersForAccount,
   hasSavedStoryToday,
@@ -128,12 +129,17 @@ export async function updateAutoSaveAccountStatus(
   const owner = ownerUserId ?? (await getActiveOwnerUserId());
   const map = await getAutoSaveStatusMap();
   const key = getAutoSaveStatusKey(clean, owner);
+  const prev = owner ? map[key] : map[clean];
   const next = nextStatusAfterCheck(
-    map[key] || map[clean],
+    prev,
     { ...patch, username: clean, ownerUserId: owner },
     succeeded,
   );
   map[key] = next;
+  // Prune stale legacy unscoped status entry once scoped key is recorded
+  if (owner && Object.prototype.hasOwnProperty.call(map, clean)) {
+    delete map[clean];
+  }
   await writeStorage(STATUS_KEY, map);
   return next;
 }
@@ -619,8 +625,7 @@ export async function needsImmediateAutoSaveRecheck(): Promise<boolean> {
     const tz = settings.ux?.timeZone;
     const now = Date.now();
     for (const user of tracked) {
-      const key = getAutoSaveStatusKey(user, ownerUserId);
-      const st = statusMap[key] || (!ownerUserId ? statusMap[user] : undefined);
+      const st = getAutoSaveStatus(statusMap, user, ownerUserId);
       if (
         !st ||
         st.lastResult === 'error' ||
