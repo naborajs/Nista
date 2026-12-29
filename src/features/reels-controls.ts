@@ -6,9 +6,11 @@ export function attachReelsControls(
   onVolumeChange: (vol: number) => void,
 ): () => void {
   const attached = new WeakSet<HTMLVideoElement>();
+  let lastUserVolChangeAt = 0;
 
   const applyToVideo = (video: HTMLVideoElement) => {
     if (!/^\/reels?(?:\/|$)/i.test(location.pathname)) return;
+    if (video.closest('#nista-shadow-root-host')) return;
     const ux = getUx();
 
     if (ux.reelsPlaybackRate && ux.reelsPlaybackRate !== 1) {
@@ -17,7 +19,11 @@ export function attachReelsControls(
       }
     }
 
-    if (ux.rememberReelsVolume && !video.muted) {
+    if (
+      ux.rememberReelsVolume &&
+      !video.muted &&
+      Date.now() - lastUserVolChangeAt > 1500
+    ) {
       const target = Math.min(1, Math.max(0, ux.lastReelsVolume));
       if (Math.abs(video.volume - target) > 0.02) {
         video.volume = target;
@@ -34,6 +40,7 @@ export function attachReelsControls(
       if (!video.muted && Number.isFinite(video.volume)) {
         const nextVol = Number(video.volume.toFixed(2));
         if (Math.abs(nextVol - cur.lastReelsVolume) > 0.01) {
+          lastUserVolChangeAt = Date.now();
           onVolumeChange(nextVol);
         }
       }
