@@ -90,9 +90,13 @@ async function blobToDataUrl(blob: Blob): Promise<string> {
 }
 
 async function fetchAsDataUrl(url: string): Promise<string> {
+  if (!/^https?:\/\//i.test(url)) {
+    throw new Error('Unsupported URL scheme for media fetch.');
+  }
   const resp = await fetch(url, { credentials: 'omit' });
   if (!resp.ok) throw new Error(`HTTP ${resp.status} while fetching media`);
   const blob = await resp.blob();
+  if (blob.size === 0) throw new Error('Empty media response (0 bytes)');
   return blobToDataUrl(blob);
 }
 
@@ -116,6 +120,9 @@ async function handleSingleDownload(
   payload: DownloadRequest,
   extraAutoSaveItems?: AutoSaveMetaItem[],
 ): Promise<{ ok: boolean; path?: string; error?: string }> {
+  if (!/^(?:https?|data|blob):/i.test(payload.url)) {
+    return { ok: false, error: 'Blocked unsupported download URL scheme.' };
+  }
   const targetPath = buildDownloadPath(payload.filename, payload.category);
   const ownerUserId = await getActiveUserId().catch(() => undefined);
   const downloadId = await chrome.downloads.download({
@@ -153,12 +160,20 @@ async function handleBatchDownload(
     const zip = new JSZip();
     const addedAutoSave: AutoSaveMetaItem[] = [];
     let addedFiles = 0;
+    let lastError: string | undefined;
     for (let i = 0; i < items.length; i += 1) {
       const item = items[i]!;
       try {
         const resp = await fetch(item.url, { credentials: 'omit' });
-        if (!resp.ok) continue;
+        if (!resp.ok) {
+          lastError = `HTTP ${resp.status}`;
+          continue;
+        }
         const buf = await resp.arrayBuffer();
+        if (buf.byteLength === 0) {
+          lastError = 'Empty media response (0 bytes)';
+          continue;
+        }
         const safeSub = item.subfolder
           ? item.subfolder
               .split('/')
@@ -166,16 +181,26 @@ async function handleBatchDownload(
               .filter(Boolean)
               .join('/')
           : '';
-        const entryPath = safeSub ? `${safeSub}/${item.filename}` : item.filename;
+        const extMatch = item.filename.match(/\.([a-z0-9]{2,5})$/i);
+        const cleanEntryName = extMatch
+          ? `${sanitizeFilename(item.filename.slice(0, -extMatch[0].length))}.${extMatch[1]!.toLowerCase()}`
+          : sanitizeFilename(item.filename);
+        const entryPath = safeSub ? `${safeSub}/${cleanEntryName}` : cleanEntryName;
         zip.file(entryPath, buf);
         addedFiles += 1;
         if (autoSaveItems?.[i]) addedAutoSave.push(autoSaveItems[i]!);
-      } catch {
-        // skip individual unreachable item and continue zipping remaining media
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : String(err);
       }
     }
     if (addedFiles === 0) {
-      return { ok: false, count: 0, error: 'Could not fetch any media files to zip.' };
+      return {
+        ok: false,
+        count: 0,
+        error: lastError
+          ? `Could not fetch any media files to zip (${lastError}).`
+          : 'Could not fetch any media files to zip.',
+      };
     }
     const zipBlob = await zip.generateAsync({ type: 'blob' });
     const dataUrl = await blobToDataUrl(zipBlob);
@@ -433,6 +458,9 @@ async function publishStoryPhotoFromDataUrl(
     const resp = await fetch(dataUrl);
     const blob = await resp.blob();
     const buffer = await blob.arrayBuffer();
+    if (buffer.byteLength === 0) {
+      return { ok: false, error: 'Story image data is empty (0 bytes).' };
+    }
     const uploadId = String(Date.now());
     const uploadName = `fb_uploader_${uploadId}`;
     const ruploadParams = JSON.stringify({
@@ -502,7 +530,17 @@ async function publishStoryPhotoFromDataUrl(
       };
     }
 
-    const json = (await cfgRes.json()) as { media?: { id?: string } };
+    const json = (await cfgRes.json()) as {
+      status?: string;
+      message?: string;
+      media?: { id?: string };
+    };
+    if (json.status === 'fail') {
+      return {
+        ok: false,
+        error: json.message || 'Story publish rejected by Instagram (status=fail).',
+      };
+    }
     return { ok: true, mediaId: json.media?.id };
   } catch (err) {
     return {
@@ -574,6 +612,13 @@ async function sendScheduledDmDirect(
       const txt = await res.text().catch(() => '');
       return { ok: false, error: `Instagram returned HTTP ${res.status}. ${txt.slice(0, 90)}` };
     }
+    const ct = (res.headers.get('content-type') || '').toLowerCase();
+    if (ct.includes('json')) {
+      const json = (await res.json().catch(() => null)) as { status?: string; message?: string } | null;
+      if (json?.status === 'fail') {
+        return { ok: false, error: json.message || 'Instagram rejected the scheduled DM.' };
+      }
+    }
     return { ok: true };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'Network error sending DM.' };
@@ -640,8 +685,9 @@ export default defineBackground(() => {
 
   async function trySilentFolderWrite(
     req: DownloadRequest,
-  ): Promise<{ ok: boolean; path?: string; reason?: 'no_folder' | 'no_permission' | 'error' }> {
+  ): Promise<{ ok: boolean; path?: string; reason?: 'no_folder' | 'no_permission' | 'error'; error?: string }> {
     let sawNoPermission = false;
+    let lastError: string | undefined;
     try {
       const tabs = await chrome.tabs.query({ url: 'https://www.instagram.com/*' });
       const sorted = [...tabs].sort((a, b) => Number(Boolean(b.active)) - Number(Boolean(a.active)));
@@ -658,11 +704,13 @@ export default defineBackground(() => {
               reason: req.reason,
               username: req.username,
             },
-          })) as { ok?: boolean; path?: string; reason?: 'no_folder' | 'no_permission' | 'error' } | undefined;
-          if (res?.ok) {
+          })) as { ok?: boolean; path?: string; reason?: 'no_folder' | 'no_permission' | 'error'; error?: string } | undefined;
+          if (!res) continue;
+          if (res.ok) {
             if (req.autoSave) {
+              const storyId = String(req.autoSave.storyId).split('_')[0] || req.autoSave.storyId;
               await markStoryAutoSaved({
-                storyId: req.autoSave.storyId,
+                storyId,
                 username: req.autoSave.username,
                 mediaType: req.autoSave.mediaType,
                 savedAt: Date.now(),
@@ -671,18 +719,29 @@ export default defineBackground(() => {
             }
             return { ok: true, path: res.path };
           }
-          if (res?.reason === 'no_permission') {
+          if (res.reason === 'no_permission') {
             sawNoPermission = true;
+            lastError = res.error;
             break;
+          }
+          if (res.reason === 'no_folder') {
+            return { ok: false, reason: 'no_folder', error: res.error };
+          }
+          if (res.reason === 'error') {
+            return { ok: false, reason: 'error', error: res.error || 'Folder write failed' };
           }
         } catch {
           // Tab sleeping or not ready; try next
         }
       }
-    } catch {
-      // ignore
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
     }
-    return { ok: false, reason: sawNoPermission ? 'no_permission' : 'no_folder' };
+    return {
+      ok: false,
+      reason: sawNoPermission ? 'no_permission' : 'no_folder',
+      error: lastError,
+    };
   }
 
   const autoSaveDeps = {
@@ -695,7 +754,13 @@ export default defineBackground(() => {
         return {
           ok: false,
           needsFolderPermission: true,
-          error: 'Download folder permission expired after restart.',
+          error: silent.error || 'Download folder permission expired after restart.',
+        };
+      }
+      if (silent.reason === 'error') {
+        return {
+          ok: false,
+          error: silent.error || 'Could not write auto-saved story to folder.',
         };
       }
       const dlRes = await handleSingleDownload(req);
@@ -710,60 +775,69 @@ export default defineBackground(() => {
       zipName: string,
       autoSaveItems: AutoSaveMetaItem[],
     ) => {
-      if (!asZip) {
-        const remainingItems: BatchDownloadItem[] = [];
-        const remainingMeta: AutoSaveMetaItem[] = [];
-        let savedSilently = 0;
-        let sawNoPermission = false;
-        for (let i = 0; i < items.length; i += 1) {
-          const it = items[i]!;
-          const silent = await trySilentFolderWrite({
-            url: it.url,
-            filename: it.filename,
-            category: it.subfolder ? `${category}/${it.subfolder}` : category,
-            reason,
-            mediaType: it.kind,
-            username,
-            autoSave: autoSaveItems[i],
-          });
-          if (silent.ok) {
-            savedSilently += 1;
-          } else if (silent.reason === 'no_permission') {
-            sawNoPermission = true;
-            break;
-          } else {
-            remainingItems.push(it);
-            if (autoSaveItems[i]) remainingMeta.push(autoSaveItems[i]!);
-          }
-        }
-        if (sawNoPermission) {
-          return {
-            ok: false,
-            needsFolderPermission: true,
-            count: savedSilently,
-            error: 'Download folder permission expired after restart.',
-          };
-        }
-        if (remainingItems.length === 0) {
-          return { ok: true, confirmed: true, count: savedSilently };
-        }
-        const restRes = await handleBatchDownload(
-          remainingItems,
-          category,
+      // Always attempt silent per-file writes to the remembered folder first (even if asZip=true):
+      // avoids Save As prompts and large base64 ZIP spikes in the MV3 service worker!
+      const remainingItems: BatchDownloadItem[] = [];
+      const remainingMeta: AutoSaveMetaItem[] = [];
+      let savedSilently = 0;
+      let sawNoPermission = false;
+      let lastSilentError: string | undefined;
+      for (let i = 0; i < items.length; i += 1) {
+        const it = items[i]!;
+        const silent = await trySilentFolderWrite({
+          url: it.url,
+          filename: it.filename,
+          category: it.subfolder ? `${category}/${it.subfolder}` : category,
           reason,
+          mediaType: it.kind,
           username,
-          false,
-          zipName,
-          remainingMeta,
-        );
+          autoSave: autoSaveItems[i],
+        });
+        if (silent.ok) {
+          savedSilently += 1;
+        } else if (silent.reason === 'no_permission') {
+          sawNoPermission = true;
+          lastSilentError = silent.error;
+          break;
+        } else if (silent.reason === 'error') {
+          lastSilentError = silent.error;
+        } else {
+          remainingItems.push(it);
+          if (autoSaveItems[i]) remainingMeta.push(autoSaveItems[i]!);
+        }
+      }
+      if (sawNoPermission) {
         return {
-          ...restRes,
-          count: savedSilently + (restRes.count ?? 0),
-          confirmed: false,
+          ok: false,
+          needsFolderPermission: true,
+          count: savedSilently,
+          error: lastSilentError || 'Download folder permission expired after restart.',
         };
       }
-      const zipRes = await handleBatchDownload(items, category, reason, username, asZip, zipName, autoSaveItems);
-      return { ...zipRes, confirmed: false };
+      if (savedSilently > 0 && remainingItems.length === 0) {
+        return { ok: true, confirmed: true, count: savedSilently };
+      }
+      if (savedSilently === 0 && remainingItems.length === 0 && lastSilentError) {
+        return { ok: false, count: 0, error: lastSilentError };
+      }
+      if (savedSilently > 0) {
+        // Folder handled some items; do not trigger a duplicate ZIP prompt for errors
+        return { ok: true, confirmed: true, count: savedSilently };
+      }
+      const restRes = await handleBatchDownload(
+        remainingItems,
+        category,
+        reason,
+        username,
+        asZip,
+        zipName,
+        remainingMeta,
+      );
+      return {
+        ...restRes,
+        count: savedSilently + (restRes.count ?? 0),
+        confirmed: false,
+      };
     },
   };
 
@@ -852,8 +926,9 @@ export default defineBackground(() => {
         if (confirmedItems.length > 0) {
           const usersUpdated = new Set<string>();
           for (const asItem of confirmedItems) {
+            const cleanStoryId = String(asItem.storyId).split('_')[0] || asItem.storyId;
             await markStoryAutoSaved({
-              storyId: asItem.storyId,
+              storyId: cleanStoryId,
               username: asItem.username,
               mediaType: asItem.mediaType,
               savedAt: Date.now(),
@@ -1284,28 +1359,41 @@ export default defineBackground(() => {
             sendResponse({ ok: true, isNewDoc, tokensChanged });
             if (isNewDoc || (tokensChanged && (await needsImmediateAutoSaveRecheck()))) {
               // Immediately re-check tracked accounts once a fresh live doc_id or fb_dtsg/lsd is captured!
-              void runAutoSaveCheck(autoSaveDeps, { force: true }).then((r) => {
-                if (r.saved > 0) notifyIgTabs({ type: 'NISTA_AUTOSAVE_UPDATED' });
-                if (r.needsFolderPermission) {
-                  notifyIgTabs({
-                    type: 'NISTA_AUTOSAVE_NEEDS_PERMISSION',
-                    pendingCount: r.pendingPermissionCount,
-                  });
-                }
-              });
+              void runAutoSaveCheck(autoSaveDeps, { force: true })
+                .then((r) => {
+                  if (r.saved > 0) notifyIgTabs({ type: 'NISTA_AUTOSAVE_UPDATED' });
+                  if (r.needsFolderPermission) {
+                    notifyIgTabs({
+                      type: 'NISTA_AUTOSAVE_NEEDS_PERMISSION',
+                      pendingCount: r.pendingPermissionCount,
+                    });
+                  }
+                })
+                .catch(() => {});
             }
             return;
           }
+          case 'NISTA_GET_ACTIVE_USER_ID': {
+            const userId = await getActiveUserId().catch(() => undefined);
+            sendResponse({ ok: true, userId });
+            return;
+          }
           case 'NISTA_AUTOSAVE_STATUS': {
-            const overview = await getAutoSaveOverview();
-            sendResponse({ ok: true, ...overview });
+            const [overview, activeUserId] = await Promise.all([
+              getAutoSaveOverview(),
+              getActiveUserId().catch(() => undefined),
+            ]);
+            sendResponse({ ok: true, activeUserId, ...overview });
             return;
           }
           case 'NISTA_AUTOSAVE_CHECK_NOW': {
-            const result = await runAutoSaveCheck(autoSaveDeps, {
-              usernames: msg.usernames,
-              force: msg.force,
-            });
+            const [result, activeUserId] = await Promise.all([
+              runAutoSaveCheck(autoSaveDeps, {
+                usernames: msg.usernames,
+                force: msg.force,
+              }),
+              getActiveUserId().catch(() => undefined),
+            ]);
             if (result.saved > 0) notifyIgTabs({ type: 'NISTA_AUTOSAVE_UPDATED' });
             if (result.needsFolderPermission) {
               notifyIgTabs({
@@ -1314,7 +1402,7 @@ export default defineBackground(() => {
               });
             }
             const overview = await getAutoSaveOverview();
-            sendResponse({ ok: true, ...result, savedRecords: overview.saved });
+            sendResponse({ ok: true, activeUserId, ...result, savedRecords: overview.saved });
             return;
           }
           case 'NISTA_AUTOSAVE_CLEAR_HISTORY': {
@@ -1331,6 +1419,10 @@ export default defineBackground(() => {
               mediaType: msg.mediaType,
               takenAt: msg.takenAt,
             });
+            if (res.started) notifyIgTabs({ type: 'NISTA_AUTOSAVE_UPDATED' });
+            if (res.needsFolderPermission) {
+              notifyIgTabs({ type: 'NISTA_AUTOSAVE_NEEDS_PERMISSION', pendingCount: 1 });
+            }
             sendResponse(res);
             return;
           }
