@@ -29,7 +29,7 @@ import {
 import {
   countSavedStoriesToday,
   formatAutoSaveStatusLine,
-  getAutoSaveStatusKey,
+  getAutoSaveStatus,
   getTrackedUsersForAccount,
   normalizeUsername,
 } from '../shared/autosave';
@@ -727,8 +727,7 @@ export const VaultDrawer: React.FC<Props> = ({
     ? getTrackedUsersForAccount(settings.downloads, activeAccountId)
     : [];
   const autoSaveErrors = trackedForActive.filter((u) => {
-    const key = normalizeUsername(u);
-    const st = autoStatuses[getAutoSaveStatusKey(key, activeAccountId)] || autoStatuses[key];
+    const st = getAutoSaveStatus(autoStatuses, u, activeAccountId);
     return st?.lastResult === 'error' || st?.lastResult === 'needs_permission';
   });
   const autoSaveTodayTotal = trackedForActive.reduce(
@@ -1142,7 +1141,7 @@ export const VaultDrawer: React.FC<Props> = ({
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
                       {trackedForActive.map((u) => {
                         const key = normalizeUsername(u);
-                        const st = autoStatuses[getAutoSaveStatusKey(key, activeAccountId)] || autoStatuses[key];
+                        const st = getAutoSaveStatus(autoStatuses, key, activeAccountId);
                         return (
                           <div key={u} style={{ display: 'flex', justifyContent: 'space-between', gap: 8, fontSize: 11.5 }}>
                             <strong>@{key}</strong>
