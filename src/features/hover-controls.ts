@@ -912,6 +912,7 @@ function pickBestHoveredVideo(
 
   // Multiple overlapping <video> elements (e.g., carousel clip 0:02 + hidden 0:30 music video!)
   const maxHeight = Math.max(...candidates.map((c) => c.rect.height));
+  const hasPlayingCandidate = candidates.some((c) => !c.video.paused && c.video.currentTime > 0);
   const topStack =
     lastMouseX >= 0 && lastMouseY >= 0
       ? document.elementsFromPoint(lastMouseX, lastMouseY)
@@ -924,7 +925,9 @@ function pickBestHoveredVideo(
     let score = (r.width * r.height) / 10000;
     if (!v.paused && v.currentTime > 0) score += 1000;
     else if (v.currentTime > 0) score += 200;
-    // Penalize paused 0:00 background-music videos sitting higher/smaller than the active slide video
+    // Penalize paused background-music / audio-only videos so they never steal the seek bar
+    if (v.videoWidth > 0 && v.videoWidth <= 16) score -= 1200;
+    if (v.paused && v.currentTime === 0 && hasPlayingCandidate) score -= 1000;
     if (v.paused && v.currentTime === 0 && r.height < maxHeight * 0.92) score -= 450;
 
     if (!onReels) {
@@ -1220,6 +1223,9 @@ function buildStoryButtons(
         STORY_VIEWED_PATHS.add(location.pathname);
         callbacks.onManualMarkStorySeen();
         eyeBtn.innerHTML = SVG_EYE;
+        const allowedTitle = 'View allowed for THIS story only (next story resets to Ghost).';
+        eyeBtn.title = allowedTitle;
+        eyeBtn.setAttribute('aria-label', allowedTitle);
         emitToast('View allowed for THIS story only — next story stays hidden.');
       },
     );
@@ -1417,13 +1423,22 @@ function syncStoryEyeFallback(settings: NistaSettings, callbacks: OverlayCallbac
   btn.id = STORY_EYE_FALLBACK_ID;
   btn.type = 'button';
   btn.className = 'nista-story-eye-fallback';
-  btn.innerHTML = SVG_EYE_OFF;
+  const viewed = STORY_VIEWED_PATHS.has(location.pathname);
+  btn.innerHTML = viewed ? SVG_EYE : SVG_EYE_OFF;
+  btn.classList.toggle('active-eye', viewed);
+  btn.title = viewed
+    ? 'View allowed for THIS story only (next story resets to Ghost).'
+    : 'Ghost ON (hidden). Click to mark ONLY this story viewed.';
+  btn.setAttribute('aria-label', btn.title);
   guardElement(btn);
   btn.addEventListener('click', (e) => {
     stopHard(e);
+    STORY_VIEWED_PATHS.add(location.pathname);
     callbacks.onManualMarkStorySeen();
     btn.classList.add('active-eye');
     btn.innerHTML = SVG_EYE;
+    btn.title = 'View allowed for THIS story only (next story resets to Ghost).';
+    btn.setAttribute('aria-label', btn.title);
   });
   document.body.appendChild(btn);
 }
@@ -1442,15 +1457,22 @@ export function syncHoverControls(
   document.querySelectorAll('.nista-hover-overlay').forEach((n) => n.remove());
 
   if (!settings.ux.videoControlsEnabled) {
+    clearHiddenStoryProgress();
     if (portalState) {
-      portalState.bar.style.display = 'none';
-      portalState.storyRow.style.display = 'none';
+      portalState.bar.classList.remove('nista-visible');
+      portalState.bar.style.pointerEvents = 'none';
+      portalState.storyRow.classList.remove('nista-visible');
+      portalState.storyRow.style.pointerEvents = 'none';
+      portalState.volOpen = false;
+      portalState.volPop.classList.remove('nista-vol-open');
     }
     document.querySelectorAll('.nista-reel-side-actions').forEach((n) => n.remove());
     return;
   }
 
   const st = getOrCreatePortal();
+  st.bar.style.display = 'flex';
+  st.storyRow.style.display = 'flex';
   st.lastCallbacks = callbacks;
   st.lastGetSettings = getSettings;
 
