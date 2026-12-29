@@ -241,15 +241,65 @@ export function nextStatusAfterCheck(
   };
 }
 
+export function hasSavedStoryToday(
+  savedRecords: AutoSavedStoryRecord[],
+  username: string,
+  nowMs = Date.now(),
+  timeZone?: string,
+): boolean {
+  return countSavedStoriesToday(savedRecords, username, nowMs, timeZone) > 0;
+}
+
+function getLocalDayKey(ms: number, timeZone?: string): string {
+  try {
+    const tz = timeZone && timeZone !== 'auto' ? timeZone : undefined;
+    const fmt = new Intl.DateTimeFormat('en-CA', {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      ...(tz ? { timeZone: tz } : {}),
+    });
+    return fmt.format(new Date(ms));
+  } catch {
+    const d = new Date(ms);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+}
+
+export function countSavedStoriesToday(
+  savedRecords: AutoSavedStoryRecord[],
+  username: string,
+  nowMs = Date.now(),
+  timeZone?: string,
+): number {
+  const clean = normalizeUsername(username);
+  const todayKey = getLocalDayKey(nowMs, timeZone);
+  let count = 0;
+  for (const rec of savedRecords) {
+    if (normalizeUsername(rec.username) !== clean) continue;
+    if (getLocalDayKey(rec.savedAt, timeZone) === todayKey) count += 1;
+  }
+  return count;
+}
+
 export function formatAutoSaveStatusLine(
   status: AutoSaveAccountStatus | undefined,
   savedRecords: AutoSavedStoryRecord[],
   username: string,
+  timeZone?: string,
+  nowMs = Date.now(),
 ): string {
   const clean = normalizeUsername(username);
-  const count = savedRecords.filter((r) => normalizeUsername(r.username) === clean).length;
-  const savedLabel = `${count} saved`;
+  const totalCount = savedRecords.filter((r) => normalizeUsername(r.username) === clean).length;
+  const todayCount = countSavedStoriesToday(savedRecords, clean, nowMs, timeZone);
+  const savedLabel = todayCount > 0 ? `${todayCount} today (${totalCount} total)` : `${totalCount} saved`;
   if (!status) return `${savedLabel} · pending first check`;
+  if (status.lastResult === 'needs_permission') {
+    return `${savedLabel} · allow download folder to save silently`;
+  }
+  if (status.lastResult === 'downloading') {
+    return `${savedLabel} · downloading…`;
+  }
   if (status.lastResult === 'private_not_followed') {
     return `${savedLabel} · private (follow account first)`;
   }
@@ -260,12 +310,47 @@ export function formatAutoSaveStatusLine(
     return `${savedLabel} · no active stories`;
   }
   if (status.lastResult === 'up_to_date') {
-    return `${savedLabel} · up to date`;
+    return todayCount > 0 ? `${savedLabel} · today's stories saved` : `${savedLabel} · up to date`;
   }
   if (status.lastResult === 'saved') {
     return `${savedLabel} · downloaded new story`;
   }
   return savedLabel;
+}
+
+/**
+ * Extract `is_private` scoped specifically to the target username/object in profile HTML,
+ * avoiding false positives from suggested users or unrelated embedded JSON blobs.
+ */
+export function extractIsPrivateForUser(
+  html: string,
+  username: string,
+): boolean | undefined {
+  if (!html) return undefined;
+  const clean = normalizeUsername(username);
+  if (!clean) return undefined;
+  const escaped = clean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const nearAfter = new RegExp(
+    `"username"\\s*:\\s*"${escaped}"[\\s\\S]{0,280}?"is_private"\\s*:\\s*(true|false)`,
+    'i',
+  );
+  const m1 = html.match(nearAfter);
+  if (m1?.[1]) return m1[1].toLowerCase() === 'true';
+  const nearBefore = new RegExp(
+    `"is_private"\\s*:\\s*(true|false)[\\s\\S]{0,280}?"username"\\s*:\\s*"${escaped}"`,
+    'i',
+  );
+  const m2 = html.match(nearBefore);
+  if (m2?.[1]) return m2[1].toLowerCase() === 'true';
+  return undefined;
+}
+
+export function computeJazoest(token: string): string {
+  let sum = 0;
+  for (let i = 0; i < token.length; i += 1) {
+    sum += token.charCodeAt(i);
+  }
+  return `2${sum}`;
 }
 
 function collectStoryNodesDeep(value: unknown, out: RawStoryNode[], seen: Set<string>, depth = 0): void {
@@ -488,7 +573,7 @@ export function buildStoryGqlTemplateFromRequest(
 export function buildStoryGqlRequestBody(
   template: StoryGqlTemplate,
   userId: string,
-  overrides?: { fbDtsg?: string; lsd?: string },
+  overrides?: { fbDtsg?: string; lsd?: string; stripStaleTokens?: boolean },
 ): string {
   const vars: Record<string, unknown> = { ...template.variablesTemplate };
   const isArrayKey = template.targetKey === 'reel_ids_arr' || template.targetKey === 'reel_ids';
@@ -505,9 +590,15 @@ export function buildStoryGqlRequestBody(
 
   const params = new URLSearchParams();
   for (const [k, v] of Object.entries(template.extraFields)) {
+    if (overrides?.stripStaleTokens && (k === 'fb_dtsg' || k === 'lsd' || k === 'jazoest')) {
+      continue;
+    }
     params.set(k, v);
   }
-  if (overrides?.fbDtsg) params.set('fb_dtsg', overrides.fbDtsg);
+  if (overrides?.fbDtsg) {
+    params.set('fb_dtsg', overrides.fbDtsg);
+    params.set('jazoest', computeJazoest(overrides.fbDtsg));
+  }
   if (overrides?.lsd) params.set('lsd', overrides.lsd);
   params.set('doc_id', template.docId);
   params.set('variables', JSON.stringify(vars));
