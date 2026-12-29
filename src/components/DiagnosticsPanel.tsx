@@ -7,6 +7,7 @@ interface Props {
   stats: GhostStats;
   ghostSettings: GhostSettings;
   use24h: boolean;
+  timeZone?: string;
   onRefreshHealth: () => void;
   onResetStats: () => void;
   onToggleStrict: () => void;
@@ -38,6 +39,7 @@ export const DiagnosticsPanel: React.FC<Props> = ({
   stats,
   ghostSettings,
   use24h,
+  timeZone,
   onRefreshHealth,
   onResetStats,
   onToggleStrict,
@@ -195,7 +197,7 @@ export const DiagnosticsPanel: React.FC<Props> = ({
                   <span className="nista-muted">{ev.layer}</span>
                 </div>
                 <div className="nista-muted" style={{ marginTop: 2 }}>
-                  {ev.category} · {formatExactDate(ev.at, use24h)}
+                  {ev.category} · {formatExactDate(ev.at, use24h, timeZone)}
                 </div>
               </div>
             ))
