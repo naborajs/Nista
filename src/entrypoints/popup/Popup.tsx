@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { ExternalLink, EyeOff, Focus, Ghost, Moon, Settings, ShieldCheck, Sun } from 'lucide-react';
 import { countActiveFeatures, DEFAULT_SETTINGS } from '../../shared/constants';
-import type { NistaSettings, NistaTheme } from '../../shared/types';
+import { countSavedStoriesToday, getAutoSaveStatusKey, getTrackedUsersForAccount, normalizeUsername } from '../../shared/autosave';
+import type { AutoSaveAccountStatus, AutoSavedStoryRecord, NistaSettings, NistaTheme, ProfileSummary } from '../../shared/types';
 import type { SettingsPatch } from '../../storage/settings';
 
 const THEME_ORDER: NistaTheme[] = [
@@ -182,10 +183,28 @@ function detectActivePreset(s: NistaSettings): PresetKey | null {
 export const Popup: React.FC = () => {
   const [settings, setSettings] = useState<NistaSettings>(DEFAULT_SETTINGS);
   const [onInstagram, setOnInstagram] = useState(true);
+  const [autoStatuses, setAutoStatuses] = useState<Record<string, AutoSaveAccountStatus>>({});
+  const [autoSavedRows, setAutoSavedRows] = useState<AutoSavedStoryRecord[]>([]);
+  const [activeProfileId, setActiveProfileId] = useState<string | undefined>();
 
   useEffect(() => {
     chrome.runtime.sendMessage({ type: 'NISTA_GET_SETTINGS' }, (res) => {
+      if (chrome.runtime.lastError) return;
       if (res?.ok && res.settings) setSettings(res.settings);
+    });
+    chrome.runtime.sendMessage({ type: 'NISTA_AUTOSAVE_STATUS' }, (res) => {
+      if (chrome.runtime.lastError) return;
+      if (res?.ok) {
+        if (res.statuses) setAutoStatuses(res.statuses);
+        if (res.saved) setAutoSavedRows(res.saved);
+      }
+    });
+    chrome.runtime.sendMessage({ type: 'NISTA_PROFILES_LIST' }, (res) => {
+      if (chrome.runtime.lastError) return;
+      if (res?.ok && Array.isArray(res.profiles)) {
+        const active = (res.profiles as ProfileSummary[]).find((p) => p.isActive);
+        if (active?.meta?.id) setActiveProfileId(active.meta.id);
+      }
     });
     chrome.tabs?.query({ active: true, currentWindow: true }, (tabs) => {
       const url = tabs?.[0]?.url || '';
@@ -276,10 +295,33 @@ export const Popup: React.FC = () => {
   };
 
   const theme: NistaTheme = settings.focus.theme || (settings.focus.oledDark ? 'royal-black' : 'royal-dark');
-  const p = getPalette(theme);
+  const rawPalette = getPalette(theme);
+  const p: Palette = onInstagram
+    ? rawPalette
+    : {
+        bg: '#101012',
+        card: '#161619',
+        fg: '#c9cbd1',
+        muted: '#7c8089',
+        border: 'rgba(255,255,255,0.1)',
+        accentBg: '#d4d4d8',
+        accentFg: '#101012',
+        isLight: false,
+        pillRadius: rawPalette.pillRadius,
+      };
   const counts = countActiveFeatures(settings);
   const focusOn = settings.focus.hideReels || settings.focus.hideExplore || settings.focus.hideHomeFeed;
   const activePreset = detectActivePreset(settings);
+  const trackedUsers = getTrackedUsersForAccount(settings.downloads, activeProfileId);
+  const autoSaveToday = trackedUsers.reduce(
+    (sum, u) => sum + countSavedStoriesToday(autoSavedRows, u, Date.now(), settings.ux.timeZone),
+    0,
+  );
+  const autoSaveIssue = trackedUsers.some((u) => {
+    const key = normalizeUsername(u);
+    const st = autoStatuses[getAutoSaveStatusKey(key, activeProfileId)] || autoStatuses[key];
+    return st?.lastResult === 'error' || st?.lastResult === 'needs_permission';
+  });
   const toggleFocusMode = () => {
     if (focusOn) {
       update({
@@ -454,7 +496,20 @@ export const Popup: React.FC = () => {
       />
 
       {/* Quick Action Bar */}
-      <div style={{ display: 'flex', gap: 6, marginTop: 12 }}>
+      <div style={{ marginTop: 10, padding: '6px 9px', borderRadius: p.pillRadius === 9999 ? 12 : 8, border: `1px solid ${autoSaveIssue && settings.downloads.autoSaveStories ? '#f43f5e' : p.border}`, background: p.card, display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 10.5 }}>
+        <span style={{ color: p.muted, fontWeight: 600 }}>Auto-Save Stories</span>
+        <span style={{ fontWeight: 700, color: !settings.downloads.autoSaveStories ? p.muted : autoSaveIssue ? '#f43f5e' : p.fg }}>
+          {!settings.downloads.autoSaveStories
+            ? 'OFF'
+            : trackedUsers.length === 0
+              ? 'ON · 0 tracked'
+              : autoSaveIssue
+                ? `Needs check · ${autoSaveToday} today`
+                : `${trackedUsers.length} tracked · ${autoSaveToday} today`}
+        </span>
+      </div>
+
+      <div style={{ display: 'flex', gap: 6, marginTop: 10 }}>
         <button
           type="button"
           aria-pressed={settings.focus.panicBlur}
