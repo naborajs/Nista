@@ -6,12 +6,16 @@ import {
   buildAutoSaveFilename,
   buildStoryGqlRequestBody,
   buildStoryGqlTemplateFromRequest,
+  computeJazoest,
   countOtherTrackedAccounts,
+  countSavedStoriesToday,
+  extractIsPrivateForUser,
   extractStoriesFromGraphql,
   extractStoriesFromHtml,
   formatAutoSaveStatusLine,
   getAutoSaveStatusKey,
   getTrackedUsersForAccount,
+  hasSavedStoryToday,
   nextStatusAfterCheck,
   normalizeTrackedUsers,
   normalizeUsername,
@@ -222,6 +226,14 @@ describe('auto-save stories helpers (shared/autosave.ts)', () => {
     );
     assert.equal(rebuilt.get('fb_dtsg'), 'fresh_dtsg');
     assert.equal(rebuilt.get('lsd'), 'fresh_lsd');
+    assert.equal(rebuilt.get('jazoest'), computeJazoest('fresh_dtsg'));
+
+    const stripped = new URLSearchParams(
+      buildStoryGqlRequestBody(tpl, '987654321', { stripStaleTokens: true }),
+    );
+    assert.equal(stripped.get('fb_dtsg'), null);
+    assert.equal(stripped.get('lsd'), null);
+    assert.equal(stripped.get('jazoest'), null);
     const parsedVars = JSON.parse(rebuilt.get('variables') || '{}') as Record<string, unknown>;
     assert.deepEqual(parsedVars.reel_ids_arr, ['987654321']);
     assert.equal(parsedVars.initial_reel_id, '987654321');
@@ -310,5 +322,64 @@ describe('auto-save stories helpers (shared/autosave.ts)', () => {
       accountCount: 1,
       totalUsers: 2,
     });
+  });
+
+  it('scopes is_private to the target username so suggested users never poison public profiles', () => {
+    const htmlWithOtherPrivate = `
+      <script type="application/json">
+        {"suggested":[{"username":"stranger_priv","is_private":true}],
+         "profile":{"username":"naborajs","id":"123456","is_private":false}}
+      </script>
+    `;
+    assert.equal(extractIsPrivateForUser(htmlWithOtherPrivate, 'naborajs'), false);
+    assert.equal(extractIsPrivateForUser(htmlWithOtherPrivate, 'stranger_priv'), true);
+    assert.equal(extractIsPrivateForUser(htmlWithOtherPrivate, 'missing_user'), undefined);
+  });
+
+  it('tracks today saved status cleanly and shows needs_permission / downloading hints', () => {
+    const now = new Date('2026-12-29T18:00:00Z').getTime();
+    const yesterday = new Date('2026-12-28T17:51:00Z').getTime();
+    const todayRec = new Date('2026-12-29T10:00:00Z').getTime();
+    const saved = [
+      { storyId: '1', username: 'naborajs', mediaType: 'video' as const, savedAt: yesterday },
+    ];
+    assert.equal(hasSavedStoryToday(saved, 'naborajs', now, 'UTC'), false);
+    assert.equal(countSavedStoriesToday(saved, 'naborajs', now, 'UTC'), 0);
+    assert.match(
+      formatAutoSaveStatusLine(
+        { username: 'naborajs', lastResult: 'needs_permission' },
+        saved,
+        'naborajs',
+        'UTC',
+        now,
+      ),
+      /allow download folder/,
+    );
+    assert.match(
+      formatAutoSaveStatusLine(
+        { username: 'naborajs', lastResult: 'downloading' },
+        saved,
+        'naborajs',
+        'UTC',
+        now,
+      ),
+      /downloading/,
+    );
+    const savedWithToday = [
+      ...saved,
+      { storyId: '2', username: 'naborajs', mediaType: 'video' as const, savedAt: todayRec },
+    ];
+    assert.equal(hasSavedStoryToday(savedWithToday, 'naborajs', now, 'UTC'), true);
+    assert.equal(countSavedStoriesToday(savedWithToday, 'naborajs', now, 'UTC'), 1);
+    assert.match(
+      formatAutoSaveStatusLine(
+        { username: 'naborajs', lastResult: 'up_to_date' },
+        savedWithToday,
+        'naborajs',
+        'UTC',
+        now,
+      ),
+      /1 today \(2 total\).*today's stories saved/,
+    );
   });
 });
