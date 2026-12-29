@@ -238,6 +238,45 @@ describe('auto-save stories helpers (shared/autosave.ts)', () => {
     assert.deepEqual(parsedVars.reel_ids_arr, ['987654321']);
     assert.equal(parsedVars.initial_reel_id, '987654321');
     assert.equal(parsedVars.first, 1);
+
+    // Expanded stale token stripping (__rev, __spin_r, __spin_t, __hsi, __s, __dyn, __csr, __req)
+    const staleTpl = {
+      ...tpl,
+      extraFields: {
+        ...tpl.extraFields,
+        fb_dtsg: 'stale_dtsg',
+        lsd: 'stale_lsd',
+        jazoest: '2999',
+        __rev: '101999',
+        __spin_r: '101999',
+        __spin_t: '1798000000',
+        __hsi: '7450000000',
+        __s: 'abc:def:ghi',
+        __dyn: '7xeUm',
+        __csr: 'g8',
+        __req: '7',
+        __a: '1',
+      },
+    };
+    const strippedFull = new URLSearchParams(
+      buildStoryGqlRequestBody(staleTpl, '987654321', { stripStaleTokens: true }),
+    );
+    for (const staleKey of [
+      'fb_dtsg',
+      'lsd',
+      'jazoest',
+      '__rev',
+      '__spin_r',
+      '__spin_t',
+      '__hsi',
+      '__s',
+      '__dyn',
+      '__csr',
+      '__req',
+    ]) {
+      assert.equal(strippedFull.get(staleKey), null, `Expected stale key ${staleKey} to be stripped`);
+    }
+    assert.equal(strippedFull.get('__a'), '1');
   });
 
   it('extracts only the requested user stories from GraphQL reels_media responses', () => {
@@ -292,6 +331,104 @@ describe('auto-save stories helpers (shared/autosave.ts)', () => {
     const extracted = extractStoriesFromGraphql(JSON.parse(resp), 'naborajs', false, '222');
     assert.equal(extracted.length, 1);
     assert.equal(extracted[0]?.storyId, '303');
+  });
+
+  it('extracts IG 2026 single-reel, reels map, Relay node, and pk_id shapes while rejecting highlights', () => {
+    const json = {
+      data: {
+        reel_media: {
+          id: 'highlight:18361898329172452',
+          items: [{ pk: '900_222', image_versions2: { candidates: [{ url: 'https://cdn.example/hl.jpg', width: 1080, height: 1920 }] } }],
+        },
+        story_feed_items: {
+          reels: {
+            '111': {
+              id: '111',
+              user: { pk_id: '111', username: 'other_user' },
+              items: [{ pk_id: '901_111', image_versions2: { candidates: [{ url: 'https://cdn.example/other.jpg', width: 1080, height: 1920 }] } }],
+            },
+            '222': {
+              id: '222',
+              user: { pk_id: '222', username: 'naborajs' },
+              items: [
+                {
+                  node: {
+                    pk_id: '902_222',
+                    media_type: 2,
+                    playable_url: 'https://cdn.example/relay.mp4',
+                  },
+                },
+              ],
+            },
+          },
+        },
+        xdt_api__v1__feed__user__story: {
+          id: '222',
+          user: { pk: '222', username: 'naborajs' },
+          items: [
+            {
+              pk: '903_222',
+              media_type: 1,
+              image_versions2: { candidates: [{ url: 'https://cdn.example/single.jpg', width: 1080, height: 1920 }] },
+            },
+          ],
+        },
+      },
+    };
+    const list = extractStoriesFromGraphql(json, 'naborajs', true, '222');
+    const byId = [...list]
+      .map((x) => ({ id: x.storyId, kind: x.kind }))
+      .sort((a, b) => a.id.localeCompare(b.id));
+    assert.deepEqual(byId, [
+      { id: '902', kind: 'video' },
+      { id: '903', kind: 'image' },
+    ]);
+  });
+
+  it('scopes extractStoriesFromHtml by targetUserId and detects video_resources / playable_url scripts', () => {
+    const fakeHtml = `
+      <html><head>
+      <script type="application/json">{"require":[[{"reel":{"id":"111","user":{"pk":"111","username":"stranger"},"items":[{"pk":"701_111","expiring_at":1800000000,"playable_url":"https://cdn.example/stranger.mp4"}]}}]]}</script>
+      <script type="application/json">{"require":[[{"reel":{"id":"222","user":{"pk":"222","username":"naborajs"},"items":[{"pk":"702_222","expiring_at":1800000000,"media_type":2,"video_resources":[{"src":"https://cdn.example/mine.mp4","config_width":1080,"config_height":1920}]}]}}]]}</script>
+      </head></html>
+    `;
+    const list = extractStoriesFromHtml(fakeHtml, 'naborajs', true, '222');
+    assert.equal(list.length, 1);
+    assert.equal(list[0]?.storyId, '702');
+    assert.equal(list[0]?.kind, 'video');
+    assert.equal(list[0]?.url, 'https://cdn.example/mine.mp4');
+  });
+
+  it('captures JSON POST body and JSON batch array story GraphQL templates', () => {
+    const okResp = JSON.stringify({
+      data: {
+        xdt_api__v1__feed__reels_media: {
+          reels_media: [{ id: '222', items: [{ pk: '88', video_resources: [{ src: 'https://cdn/v.mp4' }] }] }],
+        },
+      },
+    });
+    const objBody = JSON.stringify({
+      doc_id: '3344556677',
+      fb_api_req_friendly_name: 'PolarisStoriesV3ReelPageGalleryQuery',
+      variables: { reel_ids_arr: ['222'] },
+    });
+    const tplObj = buildStoryGqlTemplateFromRequest('https://www.instagram.com/api/graphql', objBody, okResp);
+    assert.ok(tplObj);
+    assert.equal(tplObj.docId, '3344556677');
+    assert.equal(tplObj.targetKey, 'reel_ids_arr');
+
+    const batchBody = JSON.stringify([
+      { query: 'noop' },
+      {
+        doc_id: '4455667788',
+        fb_api_req_friendly_name: 'PolarisStoriesV3ReelPageGalleryQuery',
+        variables: JSON.stringify({ reel_ids: ['222'] }),
+      },
+    ]);
+    const tplBatch = buildStoryGqlTemplateFromRequest('https://www.instagram.com/api/graphql', batchBody, okResp);
+    assert.ok(tplBatch);
+    assert.equal(tplBatch.docId, '4455667788');
+    assert.equal(tplBatch.targetKey, 'reel_ids');
   });
 
   it('isolates tracked auto-save lists and status keys per IG account', () => {
