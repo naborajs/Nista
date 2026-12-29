@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildStructuredPath, formatCompactDate, formatTimestampForFile } from '../src/shared/format.ts';
+import { buildStructuredPath, formatCompactDate, formatTimestampForFile, guessExtension } from '../src/shared/format.ts';
 import { countActiveFeatures, DEFAULT_SETTINGS, mergeSettings } from '../src/shared/constants.ts';
 import type { NistaSettings } from '../src/shared/types.ts';
 
@@ -122,5 +122,16 @@ describe('buildStructuredPath & formatTimestampForFile (shared/format.ts)', () =
     const ts = formatTimestampForFile(new Date(2026, 11, 28, 20, 34, 5).getTime());
     assert.equal(ts, '2026-12-28_20-34-05');
     assert.ok(!ts.includes(':'));
+  });
+});
+
+describe('guessExtension (shared/format.ts)', () => {
+  it('enforces kind-matched extensions so videos never downgrade to .jpg', () => {
+    assert.equal(guessExtension('https://cdn.example/thumb.jpg', 'video'), 'mp4');
+    assert.equal(guessExtension('https://cdn.example/clip.webm', 'video'), 'webm');
+    assert.equal(guessExtension('https://cdn.example/clip.mp4', 'image'), 'jpg');
+    assert.equal(guessExtension('https://cdn.example/photo.webp', 'image'), 'webp');
+    assert.equal(guessExtension('https://cdn.example/sound.m4a', 'audio'), 'm4a');
+    assert.equal(guessExtension('https://cdn.example/bundle.jpg', 'zip'), 'zip');
   });
 });
