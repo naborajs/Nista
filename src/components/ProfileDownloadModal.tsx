@@ -31,13 +31,25 @@ import {
   type SelectableMediaItem,
   type StoryItemPreview,
 } from '../features/profile-downloader';
-import { getTrackedUsersForAccount } from '../shared/autosave';
+import {
+  formatAutoSaveStatusLine,
+  getAutoSaveStatusKey,
+  getTrackedUsersForAccount,
+} from '../shared/autosave';
 import { formatCompactDate, getActiveIgUserIdFromCookie } from '../shared/format';
-import type { BatchDownloadItem, DownloadSettings } from '../shared/types';
+import { safeSendBg } from '../shared/runtime';
+import type {
+  AutoSaveAccountStatus,
+  AutoSavedStoryRecord,
+  BatchDownloadItem,
+  DownloadSettings,
+} from '../shared/types';
 
 interface Props {
   username: string;
   downloadSettings: DownloadSettings;
+  activeAccountId?: string;
+  timeZone?: string;
   onToggleAutoSaveUser: (username: string, enabled: boolean) => void;
   onClose: () => void;
   onToast: (msg: string, isError?: boolean) => void;
@@ -69,6 +81,8 @@ function formatAccountAge(joined?: string): string | null {
 export const ProfileDownloadModal: React.FC<Props> = ({
   username,
   downloadSettings,
+  activeAccountId,
+  timeZone,
   onToggleAutoSaveUser,
   onClose,
   onToast,
@@ -112,14 +126,54 @@ export const ProfileDownloadModal: React.FC<Props> = ({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [subLoading, setSubLoading] = useState(false);
   const [subError, setSubError] = useState<string | null>(null);
+  const [autoSaveStatus, setAutoSaveStatus] = useState<AutoSaveAccountStatus | undefined>(undefined);
+  const [autoSaveRecords, setAutoSaveRecords] = useState<AutoSavedStoryRecord[]>([]);
   const abortRef = useRef<AbortController | null>(null);
 
   const normalized = username.toLowerCase();
-  const isAutoSaved = getTrackedUsersForAccount(
-    downloadSettings,
-    getActiveIgUserIdFromCookie(),
-  ).includes(normalized);
+  const ownerId = activeAccountId || getActiveIgUserIdFromCookie();
+  const isAutoSaved = getTrackedUsersForAccount(downloadSettings, ownerId).includes(normalized);
   const effectiveSettings: DownloadSettings = { ...downloadSettings, bundleCarouselAsZip: asZip };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !busyAction) {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [busyAction, onClose]);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const loadAutoSaveStatus = async () => {
+      const res = (await safeSendBg({ type: 'NISTA_AUTOSAVE_STATUS' })) as {
+        ok?: boolean;
+        activeUserId?: string;
+        statuses?: Record<string, AutoSaveAccountStatus>;
+        saved?: AutoSavedStoryRecord[];
+      };
+      if (cancelled || !res?.ok) return;
+      const key = getAutoSaveStatusKey(normalized, ownerId || res.activeUserId);
+      setAutoSaveStatus(res.statuses?.[key] || res.statuses?.[normalized]);
+      setAutoSaveRecords(Array.isArray(res.saved) ? res.saved : []);
+    };
+    void loadAutoSaveStatus();
+    const onUpdated = () => void loadAutoSaveStatus();
+    window.addEventListener('nista:autosave-updated', onUpdated);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('nista:autosave-updated', onUpdated);
+    };
+  }, [normalized, ownerId, isAutoSaved]);
 
   // Resolve full profile metadata in background (DOM seed renders instantly on frame 0!)
   useEffect(() => {
@@ -155,6 +209,7 @@ export const ProfileDownloadModal: React.FC<Props> = ({
       const uname = info?.username || username;
       if (tab === 'posts') {
         if (posts !== null) {
+          setSubLoading(false);
           setSelectedIds(new Set(posts.map((p) => p.id)));
           return;
         }
@@ -172,6 +227,7 @@ export const ProfileDownloadModal: React.FC<Props> = ({
         }
       } else if (tab === 'reels') {
         if (reels !== null) {
+          setSubLoading(false);
           setSelectedIds(new Set(reels.map((r) => r.id)));
           return;
         }
@@ -189,10 +245,14 @@ export const ProfileDownloadModal: React.FC<Props> = ({
         }
       } else if (tab === 'stories') {
         if (stories !== null) {
+          setSubLoading(false);
           setSelectedIds(new Set(stories.map((s) => s.storyId)));
           return;
         }
-        if (!uid) return;
+        if (!uid) {
+          setSubLoading(false);
+          return;
+        }
         setSubLoading(true);
         try {
           const list = await listActiveStoriesMeta(uid, uname, downloadSettings.preferPhotoForMusicStories);
@@ -207,6 +267,7 @@ export const ProfileDownloadModal: React.FC<Props> = ({
         }
       } else if (tab === 'highlights') {
         if (highlights !== null) {
+          setSubLoading(false);
           setSelectedIds(new Set(highlights.map((h) => h.id)));
           return;
         }
@@ -228,7 +289,7 @@ export const ProfileDownloadModal: React.FC<Props> = ({
     return () => {
       cancelled = true;
     };
-  }, [tab, info?.userId]);
+  }, [tab, info?.userId, username]);
 
   const toggleId = (id: string) => {
     setSelectedIds((prev) => {
@@ -516,6 +577,26 @@ export const ProfileDownloadModal: React.FC<Props> = ({
               {allSelected ? 'Clear selection' : `Select all (${allTabIds.length})`}
             </button>
           </div>
+          {(isAutoSaved ||
+            autoSaveStatus?.lastResult === 'needs_permission' ||
+            autoSaveStatus?.lastResult === 'error' ||
+            autoSaveStatus?.lastResult === 'private_not_followed') && (
+            <div
+              style={{
+                fontSize: 11.5,
+                lineHeight: 1.35,
+                color:
+                  autoSaveStatus?.lastResult === 'error' ||
+                  autoSaveStatus?.lastResult === 'private_not_followed'
+                    ? 'var(--n-danger)'
+                    : autoSaveStatus?.lastResult === 'needs_permission'
+                      ? 'var(--n-warn-text, #f59e0b)'
+                      : 'var(--n-muted)',
+              }}
+            >
+              Auto-save: {formatAutoSaveStatusLine(autoSaveStatus, autoSaveRecords, normalized, timeZone)}
+            </div>
+          )}
         </div>
 
         {/* Clean Native Instagram Tabs */}
@@ -668,10 +749,19 @@ export const ProfileDownloadModal: React.FC<Props> = ({
           })()}
 
           {!subLoading && tab === 'stories' && (() => {
+            if (!loadingInfo && !info?.userId) {
+              return (
+                <div style={{ textAlign: 'center', padding: '44px 12px', color: 'var(--n-danger)', fontSize: 13 }}>
+                  Could not resolve user ID for @{username} to load stories.
+                </div>
+              );
+            }
             if (!stories || stories.length === 0) {
               return (
                 <div style={{ textAlign: 'center', padding: '44px 12px', color: 'var(--n-muted)', fontSize: 13 }}>
-                  No active stories for @{info?.username || username}.
+                  {loadingInfo && !info?.userId
+                    ? 'Resolving profile…'
+                    : `No active stories for @${info?.username || username}.`}
                 </div>
               );
             }
@@ -735,9 +825,10 @@ export const ProfileDownloadModal: React.FC<Props> = ({
                       </span>
                       <button
                         type="button"
+                        disabled={Boolean(busyAction)}
                         onClick={async (e) => {
                           e.stopPropagation();
-                          if (!info) return;
+                          if (!info || busyAction) return;
                           setBusyAction(`st_${s.storyId}`);
                           try {
                             const res = await downloadSingleProfileItem(s, info.username, 'Story');
