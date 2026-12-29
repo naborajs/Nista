@@ -642,11 +642,11 @@ export function buildPageStylesCss(
       width: 30px;
       padding: 10px 0 8px;
       border-radius: 999px;
-      background: rgba(255, 255, 255, 0.14);
+      background: rgba(18, 18, 22, 0.28);
       backdrop-filter: blur(14px) saturate(1.4);
       -webkit-backdrop-filter: blur(14px) saturate(1.4);
-      border: 1px solid rgba(255, 255, 255, 0.24);
-      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
+      border: 1px solid rgba(255, 255, 255, 0.28);
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.22);
       opacity: 0;
       pointer-events: none;
       transform: translateY(4px);
@@ -687,7 +687,8 @@ export function buildPageStylesCss(
       font-weight: 700;
       line-height: 1;
       font-variant-numeric: tabular-nums;
-      color: rgba(255, 255, 255, 0.9);
+      color: rgba(255, 255, 255, 0.94);
+      text-shadow: 0 1px 3px rgba(0, 0, 0, 0.65);
       user-select: none;
     }
     #nista-portal-story-row {
