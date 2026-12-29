@@ -15,7 +15,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/github/license/naborajs/Nista?style=flat-square&color=2a373a" alt="MIT License" /></a>
   <a href="https://github.com/naborajs/Nista/stargazers"><img src="https://img.shields.io/github/stars/naborajs/Nista?style=flat-square&color=111113" alt="GitHub Stars" /></a>
   <img src="https://img.shields.io/badge/Manifest-V3-0095f6?style=flat-square" alt="Chrome Manifest V3" />
-  <img src="https://img.shields.io/badge/Tests-60%2F60%20pass-10b981?style=flat-square" alt="60 of 60 tests passing" />
+  <img src="https://img.shields.io/badge/Tests-67%2F67%20pass-10b981?style=flat-square" alt="67 of 67 tests passing" />
 </p>
 
 <p>
@@ -55,7 +55,7 @@ Most Instagram browser extensions are closed-source, lock downloads behind subsc
 See the full [CHANGELOG.md](CHANGELOG.md) for details.
 
 - **Nista Vault Command Center (A–Z Rebuild):** Standalone 2-column app shell with **Overview** KPIs & critical alerts, **Deleted DMs grouped by chat** (`Open Chat`, `Today / Text / Media` filters), **Story Viewers Timeline + Repeat Viewers Leaderboard**, multi-select checkboxes + sticky **`X selected of Y`** action bar, **RFC-4180 CSV export**, **JSON Backup Import/Export**, **Preferences**, and **IndexedDB v6 Storage Inspector**.
-- **Silent MP4 Auto-Save Stories:** Per-account isolation (`ds_user_id`), self-healing GraphQL `doc_id` capture (`POST /api/graphql` & `GET /graphql/query`), `chrome.alarms` polling + IG-open force-check, real `.mp4` video priority (never downgrading `media_type === 2` videos to `.jpg`), and silent writes to your chosen Download Folder.
+- **Silent MP4 Auto-Save Stories:** Per-account isolation (`ds_user_id`, including HttpOnly-safe cookie lookup via `chrome.cookies`), self-healing GraphQL `doc_id` capture (POST form, JSON/batch body & GET query, with stale overnight token stripping), `chrome.alarms` polling + IG-open/startup force-checks, real `.mp4` video priority (never downgrading `media_type === 2` videos to `.jpg`), **1-click `Allow`** folder permission recovery after browser restarts, and real per-account error/today counts.
 - **Single-Folder Bulk Downloader & Structured Paths:** Pick one folder once in **Settings → Downloads → Download Folder** to bypass repeated Brave/Chrome Save As dialogs, neatly organized under `Nista/<Type>/@username/`.
 - **Story Loop Lock & Single Top Bar:** Loops every story slide indefinitely until you click Next/Prev (including after clicking Like) and hides Instagram's thin native line while Nista's draggable seek bar is active.
 - **Stable Carousel Video Bar:** Stops hidden `0:00`/`0:30` background-music videos inside carousel posts from stealing the seek bar into the middle of the post.
@@ -115,10 +115,11 @@ Then load **`.output/chrome-mv3`** via **Developer mode → Load unpacked**.
 
 ### 3. Auto-Save Stories & Single-Folder Bulk Downloader
 
-- **Per-Account Tracking** — every logged-in Instagram profile (`ds_user_id`) has its own independent tracked list and status lines.
-- **Self-Healing GraphQL Engine** — learns Instagram's live story `doc_id` automatically (POST & GET), retries failed checks without silently dropping errors, and runs on `chrome.alarms` plus every Instagram open.
-- **Always MP4 for Videos** — real video stories (`media_type === 2`) always save as `.mp4` (never downgraded to thumbnail `.jpg`). Still want a clean frame? Use the manual Story **Image (PNG)** icon anytime.
-- **Single-Folder Bulk Writer** — pick one folder once using the File System Access API for zero repeated Save As dialogs, with automatic structured subfolders:
+- **Per-Account Tracking** — every logged-in Instagram profile (`ds_user_id`) has its own independent tracked list, resolved user privacy cache, and status lines (safe even when cookies are HttpOnly via `chrome.cookies`).
+- **Self-Healing GraphQL Engine** — learns Instagram's live story `doc_id` automatically (POST form, JSON/batch body, GET query, `for (;;);` & `text/javascript` responses), strips stale overnight tokens (`fb_dtsg`, `lsd`, `jazoest`, `__rev`, `__spin_t`, `__hsi`, `__s`, …) on HTTP 200 `{ errors }` or `{ data: null }` responses, and runs on browser startup, `chrome.alarms`, and every Instagram open.
+- **Restart-Safe Folder Permission Recovery** — Chromium resets File System Access folder permissions to `'prompt'` after a browser restart. Nista detects this immediately, displays the real permission state plus a **1-click `Allow`** button in **Settings → `[DOWNLOADS]`**, the **Vault Overview**, and an inline toast banner, and resumes silent writes without Save As spam.
+- **Always MP4 for Videos** — real video stories (`media_type === 2`) always save as `.mp4` (never downgraded to thumbnail `.jpg`; `guessExtension` enforces kind-matched extensions). Still want a clean frame? Use the manual Story **Image (PNG)** icon anytime.
+- **Single-Folder Bulk Writer** — pick one folder once using the File System Access API for zero repeated Save As dialogs (multi-story Auto-Save batches write silently file-by-file before ever falling back to ZIP), with automatic structured subfolders:
   - `Nista/Stories/@user/` & `Nista/Stories/@user/AutoSaved/`
   - `Nista/Highlights/@user/<Title>/`
   - `Nista/Posts/@user/Single/` & `Nista/Posts/@user/Carousels/<date>_<code>/`
@@ -182,7 +183,7 @@ Then load **`.output/chrome-mv3`** via **Developer mode → Load unpacked**.
 ```bash
 npm install          # Install dependencies & prepare WXT types
 npm run dev          # Hot-reload dev build
-npm test             # Run Node test suite (60/60 tests across 12 suites)
+npm test             # Run Node test suite (67/67 tests across 13 suites)
 npm run typecheck    # Strict TypeScript check
 npm run build        # Production MV3 build (.output/chrome-mv3)
 npm run zip          # Build distributable Chrome Web Store .zip
@@ -214,7 +215,7 @@ Read the full [Privacy Policy](PRIVACY.md) and [Security Policy](SECURITY.md).
 - **Direct Story Publishing:** Browser upload supports **photos**; Instagram restricts licensed music stickers and video story encoding to the mobile app.
 - **Story Viewer Timestamps:** Instagram does not expose exact server-side watch times, so Nista records the **first-detected timestamp** when you open Viewers (true 24/7 offline capture would require running a separate watcher on your own server).
 - **Anti-Delete DMs:** Preserves only messages received while Nista was active.
-- **Scheduled DMs / Stories & Auto-Save:** Uses local `chrome.alarms`; Chrome/Brave must be open to fire on time (missed items run automatically on next launch).
+- **Scheduled DMs / Stories & Auto-Save:** Uses local `chrome.alarms`; Chrome/Brave must be open to fire on time (missed items run automatically on next launch). MV3 service workers cannot access the Instagram-origin `FileSystemDirectoryHandle` when no Instagram tab is open, and Chromium resets folder write permission to `'prompt'` after browser restarts until you click **Allow** once.
 - **Account Joined Date / Last Active:** Shown whenever Instagram exposes them; otherwise hidden by Instagram itself (Last Active is DM-only).
 - **Chrome Screen-Share Detection:** Covers in-page `getDisplayMedia`, `tabCapture`, `beforeprint`, screenshot shortcuts, and `chrome.idle`; Chrome does not expose external desktop shares (Zoom/Discord) to extensions.
 
@@ -235,6 +236,11 @@ Enable Ghost Mode (ON by default). Nista blocks Story seen requests at both the 
 <details>
 <summary><strong>Why was Brave asking where to save every file during Auto-Save or bulk downloads?</strong></summary>
 When Brave's global <em>Ask where to save each file before downloading</em> setting is ON, Chromium ignores <code>saveAs: false</code>. Select your folder once in <strong>Settings → [DOWNLOADS] → Download Folder → CHOOSE</strong> so Nista writes silently via the File System Access API (or turn off that Brave setting).
+</details>
+
+<details>
+<summary><strong>Why do I need to click Allow once after restarting my browser?</strong></summary>
+Chromium resets File System Access API folder permissions to <code>prompt</code> on browser restart as a security rule. Open Instagram and click <strong>Allow</strong> once in Nista's toast banner, <strong>Settings → [DOWNLOADS]</strong>, or <strong>Vault → Overview</strong> to resume silent Auto-Save into your chosen folder.
 </details>
 
 <details>
