@@ -13,6 +13,7 @@ import {
   extractStoriesFromGraphql,
   extractStoriesFromHtml,
   formatAutoSaveStatusLine,
+  getAutoSaveStatus,
   getAutoSaveStatusKey,
   getTrackedUsersForAccount,
   hasSavedStoryToday,
@@ -452,9 +453,23 @@ describe('auto-save stories helpers (shared/autosave.ts)', () => {
     const afterClear222 = { ...after222, ...clear222 };
     assert.deepEqual(getTrackedUsersForAccount(afterClear222, '222'), []);
     assert.deepEqual(getTrackedUsersForAccount(afterClear222, '111'), ['alice', 'bob']);
+    // Legacy global list is retired on first scoped write and never leaks to a 3rd account
+    assert.deepEqual(after111.autoSaveStoryUsers, []);
+    const unmigratedOther = {
+      autoSaveStoryUsers: ['legacy_user'],
+      autoSaveStoryUsersByAccount: { '111': ['alice'] },
+    };
+    assert.deepEqual(getTrackedUsersForAccount(unmigratedOther, '333'), []);
 
     assert.equal(getAutoSaveStatusKey('@Alice', '111'), '111:alice');
     assert.equal(getAutoSaveStatusKey('@Alice', '222'), '222:alice');
+    const statuses = {
+      alice: { username: 'alice', lastResult: 'error' as const, lastError: 'old' },
+      '111:alice': { username: 'alice', ownerUserId: '111', lastResult: 'saved' as const },
+    };
+    assert.equal(getAutoSaveStatus(statuses, '@Alice', '111')?.lastResult, 'saved');
+    assert.equal(getAutoSaveStatus(statuses, '@Alice', '222'), undefined);
+    assert.equal(getAutoSaveStatus(statuses, '@Alice', undefined)?.lastResult, 'error');
     assert.deepEqual(countOtherTrackedAccounts(afterClear222, '222'), {
       accountCount: 1,
       totalUsers: 2,
