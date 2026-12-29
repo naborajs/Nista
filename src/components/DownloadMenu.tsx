@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Download, ExternalLink, Film, FolderOpen, Image as ImageIcon, Layers, Music, X } from 'lucide-react';
 import { isNonBlobHttpUrl, type ActiveMediaContext } from '../features/media-actions';
 import type { DownloadSettings } from '../shared/types';
@@ -20,10 +20,35 @@ export const DownloadMenu: React.FC<Props> = ({
   onOpenExternal,
   onClose,
 }) => {
-  const [category, setCategory] = useState(downloadSettings.defaultCategory || 'Research');
+  const categories = downloadSettings.categories.length > 0 ? downloadSettings.categories : ['Research'];
+  const defaultCat = categories.includes(downloadSettings.defaultCategory)
+    ? downloadSettings.defaultCategory
+    : categories[0]!;
+  const [category, setCategory] = useState(defaultCat);
   const [reason, setReason] = useState('');
+  const popRef = useRef<HTMLDivElement | null>(null);
 
-  const top = Math.min(window.innerHeight - 310, Math.max(12, anchorRect.bottom + 8));
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    const onPointerDown = (e: PointerEvent) => {
+      if (popRef.current && !e.composedPath().includes(popRef.current)) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('pointerdown', onPointerDown, true);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('pointerdown', onPointerDown, true);
+    };
+  }, [onClose]);
+
+  const top = Math.min(window.innerHeight - 360, Math.max(12, anchorRect.bottom + 8));
   const left = Math.min(window.innerWidth - 270, Math.max(12, anchorRect.right - 252));
 
   const preferPhoto =
@@ -49,7 +74,11 @@ export const DownloadMenu: React.FC<Props> = ({
           : undefined;
 
   return (
-    <div className="nista-popover" style={{ top, left, width: 256 }}>
+    <div
+      ref={popRef}
+      className="nista-popover"
+      style={{ top, left, width: 256, maxHeight: 'calc(100vh - 24px)', overflowY: 'auto' }}
+    >
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
         <div>
           <div style={{ fontWeight: 700, fontSize: 12 }}>Download @{ctx.username}</div>
@@ -57,7 +86,13 @@ export const DownloadMenu: React.FC<Props> = ({
             {ctx.isStory ? (ctx.hasMusicOrAudio ? 'Music story' : 'Story') : ctx.allSlides.length > 1 ? `Carousel · ${ctx.allSlides.length} slides` : 'Media'}
           </div>
         </div>
-        <button type="button" className="nista-icon-pill" style={{ width: 24, height: 24 }} onClick={onClose}>
+        <button
+          type="button"
+          className="nista-icon-pill"
+          style={{ width: 24, height: 24 }}
+          onClick={onClose}
+          aria-label="Close download menu"
+        >
           <X size={13} />
         </button>
       </div>
@@ -71,7 +106,7 @@ export const DownloadMenu: React.FC<Props> = ({
           value={category}
           onChange={(e) => setCategory(e.target.value)}
         >
-          {downloadSettings.categories.map((cat) => (
+          {categories.map((cat) => (
             <option key={cat} value={cat} style={{ background: '#111', color: '#fff' }}>
               Nista/{cat}
             </option>
