@@ -15,7 +15,7 @@ import {
   countOtherTrackedAccounts,
   countSavedStoriesToday,
   formatAutoSaveStatusLine,
-  getAutoSaveStatusKey,
+  getAutoSaveStatus,
   getTrackedUsersForAccount,
   normalizeUsername,
   setTrackedUsersForAccount,
@@ -600,8 +600,7 @@ export const SettingsPanel: React.FC<Props> = ({
                     0,
                   );
                   const issueCount = trackedList.filter((u) => {
-                    const key = normalizeUsername(u);
-                    const st = autoStatuses[getAutoSaveStatusKey(key, activeOwnerId)] || autoStatuses[key];
+                    const st = getAutoSaveStatus(autoStatuses, u, activeOwnerId);
                     return st?.lastResult === 'error' || st?.lastResult === 'needs_permission';
                   }).length;
                   const accountLabel = detectedUsername
@@ -718,8 +717,7 @@ export const SettingsPanel: React.FC<Props> = ({
                         <div style={{ display: 'flex', flexDirection: 'column', gap: 5, marginTop: 8 }}>
                           {trackedList.map((u) => {
                             const key = normalizeUsername(u);
-                            const stKey = getAutoSaveStatusKey(key, activeOwnerId);
-                            const st = autoStatuses[stKey] || autoStatuses[key];
+                            const st = getAutoSaveStatus(autoStatuses, key, activeOwnerId);
                             const line = formatAutoSaveStatusLine(
                               st,
                               autoSavedRows,
