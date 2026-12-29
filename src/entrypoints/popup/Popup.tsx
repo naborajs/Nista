@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { ExternalLink, EyeOff, Focus, Ghost, Moon, Settings, ShieldCheck, Sun } from 'lucide-react';
 import { countActiveFeatures, DEFAULT_SETTINGS } from '../../shared/constants';
-import { countSavedStoriesToday, getAutoSaveStatusKey, getTrackedUsersForAccount, normalizeUsername } from '../../shared/autosave';
+import { countSavedStoriesToday, getAutoSaveStatus, getTrackedUsersForAccount } from '../../shared/autosave';
 import type { AutoSaveAccountStatus, AutoSavedStoryRecord, NistaSettings, NistaTheme, ProfileSummary } from '../../shared/types';
 import type { SettingsPatch } from '../../storage/settings';
 
@@ -318,8 +318,7 @@ export const Popup: React.FC = () => {
     0,
   );
   const autoSaveIssue = trackedUsers.some((u) => {
-    const key = normalizeUsername(u);
-    const st = autoStatuses[getAutoSaveStatusKey(key, activeProfileId)] || autoStatuses[key];
+    const st = getAutoSaveStatus(autoStatuses, u, activeProfileId);
     return st?.lastResult === 'error' || st?.lastResult === 'needs_permission';
   });
   const toggleFocusMode = () => {
