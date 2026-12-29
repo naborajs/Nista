@@ -56,6 +56,8 @@ export interface AutoSaveRunResult {
   failed: number;
   needsFolderPermission: boolean;
   pendingPermissionCount: number;
+  skipReason?: 'disabled' | 'no_targets' | 'logged_out';
+  errors: Record<string, string>;
   statuses: Record<string, AutoSaveAccountStatus>;
 }
 
@@ -167,6 +169,9 @@ async function igBgJson<T>(url: string, init?: RequestInit): Promise<T> {
       ...(init?.headers as Record<string, string> | undefined),
     },
   });
+  if (res.redirected && /\/accounts\/login|\/challenge/i.test(res.url || '')) {
+    throw new Error('Login/challenge required');
+  }
   if (res.status === 429) {
     throw new Error('HTTP 429 rate-limited');
   }
@@ -177,7 +182,16 @@ async function igBgJson<T>(url: string, init?: RequestInit): Promise<T> {
   if (!ct.includes('json')) {
     throw new Error('Non-JSON response (login/challenge required)');
   }
-  return (await res.json()) as T;
+  const json = (await res.json()) as T & { status?: string; message?: string; require_login?: boolean };
+  if (json && typeof json === 'object') {
+    if (json.require_login) {
+      throw new Error('Login required');
+    }
+    if (json.status === 'fail') {
+      throw new Error(json.message ? `IG fail: ${json.message}` : 'IG returned status=fail');
+    }
+  }
+  return json;
 }
 
 function extractUserIdFromHtml(html: string, username: string): string | undefined {
@@ -197,16 +211,26 @@ function extractUserIdFromHtml(html: string, username: string): string | undefin
   return undefined;
 }
 
-async function resolveUserCached(username: string): Promise<{
+async function resolveUserCached(
+  username: string,
+  ownerUserId?: string,
+  forceRefresh = false,
+): Promise<{
   userId: string;
   isPrivate: boolean;
   followedByViewer: boolean;
   privacyVerified: boolean;
 }> {
   const clean = normalizeUsername(username);
+  // Isolate cache per logged-in viewer account so followedByViewer never leaks across account switches!
+  const cacheKey = getAutoSaveStatusKey(clean, ownerUserId);
   const cache = await readStorage<Record<string, CachedUserEntry>>(USER_CACHE_KEY, {});
-  const cached = cache[clean];
+  const cached = cache[cacheKey];
+  const shouldBypassPrivateCache = Boolean(
+    forceRefresh && cached?.isPrivate && !cached?.followedByViewer,
+  );
   if (
+    !shouldBypassPrivateCache &&
     cached?.userId &&
     Date.now() - cached.cachedAt < USER_CACHE_TTL_MS &&
     // Never reuse an unverified HTML-scraped isPrivate flag from older builds
@@ -298,7 +322,9 @@ async function resolveUserCached(username: string): Promise<{
       const htmlRes = await fetch(`https://www.instagram.com/${encodeURIComponent(clean)}/`, {
         credentials: 'include',
       });
-      if (htmlRes.ok) {
+      if (htmlRes.redirected && /\/accounts\/login|\/challenge/i.test(htmlRes.url || '')) {
+        errors.push('html:login-redirect');
+      } else if (htmlRes.ok) {
         const html = await htmlRes.text();
         const extracted = extractUserIdFromHtml(html, clean);
         if (extracted) {
@@ -310,6 +336,8 @@ async function resolveUserCached(username: string): Promise<{
           }
           // HTML never reliably exposes followed_by_viewer, so keep privacyVerified=false
           privacyVerified = false;
+        } else {
+          errors.push('html:no-user-id');
         }
       } else {
         errors.push(`html:HTTP ${htmlRes.status}`);
@@ -323,7 +351,7 @@ async function resolveUserCached(username: string): Promise<{
     throw new Error(errors.length ? errors.join(' | ') : `No user ID for @${clean}`);
   }
 
-  cache[clean] = { userId, isPrivate, followedByViewer, privacyVerified, cachedAt: Date.now() };
+  cache[cacheKey] = { userId, isPrivate, followedByViewer, privacyVerified, cachedAt: Date.now() };
   await writeStorage(USER_CACHE_KEY, cache);
   return { userId, isPrivate, followedByViewer, privacyVerified };
 }
@@ -384,7 +412,9 @@ async function fetchStoriesForUser(
 
   // 0b. Learned self-healing GraphQL story query (uses live captured doc_id!)
   if (gqlTemplate) {
-    const attemptGql = async (stripStaleTokens: boolean): Promise<{ ok: boolean; items: AutoSaveCandidate[]; err?: string }> => {
+    const attemptGql = async (
+      stripStaleTokens: boolean,
+    ): Promise<{ ok: boolean; items: AutoSaveCandidate[]; shouldRetry?: boolean; err?: string }> => {
       try {
         const headers = await buildBgIgHeaders();
         if (gqlTemplate.friendlyName) headers['x-fb-friendly-name'] = gqlTemplate.friendlyName;
@@ -400,16 +430,38 @@ async function fetchStoriesForUser(
           },
           body: buildStoryGqlRequestBody(gqlTemplate, userId, { stripStaleTokens }),
         });
+        if (res.redirected && /\/accounts\/login|\/challenge/i.test(res.url || '')) {
+          return { ok: false, items: [], shouldRetry: false, err: 'gql:login-redirect' };
+        }
         if (!res.ok) {
-          return { ok: false, items: [], err: `gql:HTTP ${res.status}` };
+          return {
+            ok: false,
+            items: [],
+            shouldRetry: res.status === 400 || res.status === 401 || res.status === 403,
+            err: `gql:HTTP ${res.status}`,
+          };
         }
         const ct = (res.headers.get('content-type') || '').toLowerCase();
         if (!ct.includes('json')) {
-          return { ok: false, items: [], err: 'gql:non-JSON' };
+          return { ok: false, items: [], shouldRetry: true, err: 'gql:non-JSON' };
         }
-        const json = (await res.json()) as unknown;
+        const json = (await res.json()) as {
+          data?: unknown;
+          errors?: Array<{ message?: string }>;
+        };
         const extracted = extractStoriesFromGraphql(json, cleanUser, preferPhotoForMusicStories, userId);
-        return { ok: true, items: extracted, err: extracted.length ? undefined : 'gql:0-items' };
+        if (extracted.length > 0) {
+          return { ok: true, items: extracted };
+        }
+        if (Array.isArray(json.errors) && json.errors.length > 0) {
+          const msg = json.errors[0]?.message || 'GraphQL error';
+          return { ok: false, items: [], shouldRetry: true, err: `gql:${msg}` };
+        }
+        if (json.data === null || json.data === undefined) {
+          return { ok: false, items: [], shouldRetry: true, err: 'gql:empty-data' };
+        }
+        // Clean empty response (no error, valid JSON) — do NOT push a fake error string!
+        return { ok: true, items: [] };
       } catch (err) {
         return { ok: false, items: [], err: `gql:${err instanceof Error ? err.message : String(err)}` };
       }
@@ -417,8 +469,8 @@ async function fetchStoriesForUser(
 
     const first = await attemptGql(false);
     if (first.items.length > 0) return first.items;
-    if (!first.ok && /HTTP (?:400|401|403)|non-JSON/.test(first.err || '')) {
-      // Retry once without yesterday's stale fb_dtsg/lsd/jazoest tokens
+    if (!first.ok && first.shouldRetry) {
+      // Retry once without yesterday's stale fb_dtsg/lsd/jazoest/__rev/__spin_t tokens
       const retry = await attemptGql(true);
       if (retry.items.length > 0) return retry.items;
       if (retry.err) errors.push(retry.err);
@@ -428,13 +480,18 @@ async function fetchStoriesForUser(
   }
 
   // 1. Primary: /feed/user/{userId}/story/ (try both www & i.instagram.com)
+  let anyConfirmedEmpty = false;
   for (const host of ['https://www.instagram.com', 'https://i.instagram.com']) {
     if (nodes.length) break;
     try {
-      const json = await igBgJson<{ reel?: { items?: RawStoryNode[] } }>(
+      const json = await igBgJson<{ reel?: { items?: RawStoryNode[] } | null; status?: string }>(
         `${host}/api/v1/feed/user/${encodeURIComponent(userId)}/story/`,
       );
-      nodes = json.reel?.items || [];
+      if (Array.isArray(json.reel?.items) && json.reel!.items!.length > 0) {
+        nodes = json.reel!.items!;
+      } else if (json.status === 'ok' || json.reel === null) {
+        anyConfirmedEmpty = true;
+      }
     } catch (err) {
       errors.push(`${host.includes('i.') ? 'i_story' : 'story'}:${err instanceof Error ? err.message : String(err)}`);
     }
@@ -444,6 +501,7 @@ async function fetchStoriesForUser(
   if (!nodes.length) {
     try {
       const tray = await igBgJson<{
+        status?: string;
         tray?: Array<{
           id?: string | number;
           user?: { pk?: string | number; id?: string | number; username?: string };
@@ -458,6 +516,8 @@ async function fetchStoriesForUser(
       );
       if (match?.items?.length) {
         nodes = match.items;
+      } else if (match && Array.isArray(match.items)) {
+        anyConfirmedEmpty = true;
       }
     } catch (err) {
       errors.push(`tray:${err instanceof Error ? err.message : String(err)}`);
@@ -468,6 +528,7 @@ async function fetchStoriesForUser(
   if (!nodes.length) {
     try {
       const json = await igBgJson<{
+        status?: string;
         reels?: Record<string, { items?: RawStoryNode[] }>;
         reels_media?: Array<{ items?: RawStoryNode[] }>;
         reel?: { items?: RawStoryNode[] };
@@ -477,6 +538,11 @@ async function fetchStoriesForUser(
         body: new URLSearchParams({ reel_ids: userId }).toString(),
       });
       nodes = json.reels?.[userId]?.items || json.reels_media?.[0]?.items || json.reel?.items || [];
+      if (!nodes.length) {
+        const deep = extractStoriesFromGraphql(json, cleanUser, preferPhotoForMusicStories, userId);
+        if (deep.length > 0) return deep;
+        if (json.status === 'ok') anyConfirmedEmpty = true;
+      }
     } catch (err) {
       errors.push(`post_reels:${err instanceof Error ? err.message : String(err)}`);
     }
@@ -489,9 +555,11 @@ async function fetchStoriesForUser(
       const htmlRes = await fetch(`https://www.instagram.com/stories/${encodeURIComponent(cleanUser)}/`, {
         credentials: 'include',
       });
-      if (htmlRes.ok) {
+      if (htmlRes.redirected && /\/accounts\/login|\/challenge/i.test(htmlRes.url || '')) {
+        errors.push('story_html:login-redirect');
+      } else if (htmlRes.ok) {
         const html = await htmlRes.text();
-        const extracted = extractStoriesFromHtml(html, cleanUser, preferPhotoForMusicStories);
+        const extracted = extractStoriesFromHtml(html, cleanUser, preferPhotoForMusicStories, userId);
         if (extracted.length > 0) return extracted;
       } else {
         errors.push(`story_html:HTTP ${htmlRes.status}`);
@@ -501,7 +569,7 @@ async function fetchStoriesForUser(
     }
   }
 
-  if (!nodes.length && errors.length) {
+  if (!nodes.length && errors.length && (!anyConfirmedEmpty || errors.some((e) => !e.startsWith('story_html:')))) {
     throw new Error(errors.join(' | '));
   }
 
@@ -553,7 +621,14 @@ export async function needsImmediateAutoSaveRecheck(): Promise<boolean> {
     for (const user of tracked) {
       const key = getAutoSaveStatusKey(user, ownerUserId);
       const st = statusMap[key] || (!ownerUserId ? statusMap[user] : undefined);
-      if (!st || st.lastResult === 'error' || st.lastResult === 'needs_permission') return true;
+      if (
+        !st ||
+        st.lastResult === 'error' ||
+        st.lastResult === 'needs_permission' ||
+        st.lastResult === 'downloading'
+      ) {
+        return true;
+      }
       if (!hasSavedStoryToday(savedRows, user, now, tz) && shouldCheckAccount(st.lastCheckedAt, now, false, AUTOSAVE_COOLDOWN_MS)) {
         return true;
       }
@@ -588,6 +663,8 @@ export async function runAutoSaveCheck(
         failed: 0,
         needsFolderPermission: false,
         pendingPermissionCount: 0,
+        skipReason: !dl.autoSaveStories ? 'disabled' : 'no_targets',
+        errors: {},
         statuses: await getAutoSaveStatusMap(),
       };
     }
@@ -602,6 +679,8 @@ export async function runAutoSaveCheck(
         failed: 0,
         needsFolderPermission: false,
         pendingPermissionCount: 0,
+        skipReason: 'logged_out',
+        errors: {},
         statuses: await getAutoSaveStatusMap(),
       };
     }
@@ -612,6 +691,7 @@ export async function runAutoSaveCheck(
     let failed = 0;
     let needsFolderPermission = false;
     let pendingPermissionCount = 0;
+    const errors: Record<string, string> = {};
 
     for (const user of targets) {
       const statusMap = await getAutoSaveStatusMap();
@@ -632,7 +712,7 @@ export async function runAutoSaveCheck(
 
       checked += 1;
       try {
-        const info = await resolveUserCached(user);
+        const info = await resolveUserCached(user, ownerUserId, Boolean(options?.force));
         const isOwnAccount = Boolean(ownerUserId && info.userId === ownerUserId);
         if (info.isPrivate && !info.followedByViewer && info.privacyVerified && !isOwnAccount) {
           await updateAutoSaveAccountStatus(
@@ -643,6 +723,7 @@ export async function runAutoSaveCheck(
               lastError: undefined,
             },
             true,
+            ownerUserId,
           );
           continue;
         }
@@ -662,6 +743,7 @@ export async function runAutoSaveCheck(
               lastError: undefined,
             },
             true,
+            ownerUserId,
           );
           continue;
         }
@@ -682,6 +764,7 @@ export async function runAutoSaveCheck(
               lastError: undefined,
             },
             true,
+            ownerUserId,
           );
           continue;
         }
@@ -709,6 +792,7 @@ export async function runAutoSaveCheck(
                 lastError: 'Click Allow to re-enable your download folder after browser restart.',
               },
               false,
+              ownerUserId,
             );
             continue;
           }
@@ -719,12 +803,14 @@ export async function runAutoSaveCheck(
               user,
               { userId: info.userId, lastResult: 'saved', lastSavedAt: Date.now(), lastError: undefined },
               true,
+              ownerUserId,
             );
           } else {
             await updateAutoSaveAccountStatus(
               user,
               { userId: info.userId, lastResult: 'downloading', lastError: undefined },
               false,
+              ownerUserId,
             );
           }
         } else {
@@ -752,6 +838,7 @@ export async function runAutoSaveCheck(
                 lastError: 'Click Allow to re-enable your download folder after browser restart.',
               },
               false,
+              ownerUserId,
             );
             continue;
           }
@@ -762,24 +849,29 @@ export async function runAutoSaveCheck(
               user,
               { userId: info.userId, lastResult: 'saved', lastSavedAt: Date.now(), lastError: undefined },
               true,
+              ownerUserId,
             );
           } else {
             await updateAutoSaveAccountStatus(
               user,
               { userId: info.userId, lastResult: 'downloading', lastError: undefined },
               false,
+              ownerUserId,
             );
           }
         }
       } catch (err) {
         failed += 1;
+        const msg = err instanceof Error ? err.message : String(err);
+        errors[user] = msg;
         await updateAutoSaveAccountStatus(
           user,
           {
             lastResult: 'error',
-            lastError: err instanceof Error ? err.message : String(err),
+            lastError: msg,
           },
           false,
+          ownerUserId,
         );
       }
 
@@ -790,7 +882,7 @@ export async function runAutoSaveCheck(
     }
 
     const statuses = await getAutoSaveStatusMap();
-    return { checked, saved, failed, needsFolderPermission, pendingPermissionCount, statuses };
+    return { checked, saved, failed, needsFolderPermission, pendingPermissionCount, errors, statuses };
   })();
 
   try {
@@ -809,7 +901,7 @@ export async function handlePassiveAutoSaveStory(
     mediaType: 'image' | 'video';
     takenAt?: number;
   },
-): Promise<{ ok: boolean; started?: boolean; needsFolderPermission?: boolean }> {
+): Promise<{ ok: boolean; started?: boolean; needsFolderPermission?: boolean; error?: string }> {
   const settings = await loadSettings();
   const dl = settings.downloads;
   if (!dl.autoSaveStories) return { ok: true, started: false };
@@ -838,8 +930,33 @@ export async function handlePassiveAutoSaveStory(
         lastError: 'Click Allow to re-enable your download folder after browser restart.',
       },
       false,
+      ownerUserId,
     );
-    return { ok: false, started: false, needsFolderPermission: true };
+    return { ok: false, started: false, needsFolderPermission: true, error: res.error };
   }
-  return { ok: res.ok, started: res.ok };
+  if (!res.ok) {
+    await updateAutoSaveAccountStatus(
+      cleanUser,
+      {
+        lastResult: 'error',
+        lastError: res.error || 'Passive auto-save failed',
+      },
+      false,
+      ownerUserId,
+    );
+    return { ok: false, started: false, error: res.error };
+  }
+  if (res.confirmed) {
+    await updateAutoSaveAccountStatus(
+      cleanUser,
+      {
+        lastResult: 'saved',
+        lastSavedAt: Date.now(),
+        lastError: undefined,
+      },
+      true,
+      ownerUserId,
+    );
+  }
+  return { ok: true, started: true };
 }
