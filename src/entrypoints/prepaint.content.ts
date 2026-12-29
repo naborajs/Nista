@@ -45,8 +45,11 @@ function buildPrepaintCss(state: PrepaintState): string {
 function applyPrepaintStyle(state: PrepaintState): void {
   if (document.getElementById('nista-dynamic-page-styles')) return;
   const css = buildPrepaintCss(state);
-  if (!css) return;
   let el = document.getElementById(PREPAINT_STYLE_ID) as HTMLStyleElement | null;
+  if (!css) {
+    el?.remove();
+    return;
+  }
   if (!el) {
     el = document.createElement('style');
     el.id = PREPAINT_STYLE_ID;
