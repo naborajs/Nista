@@ -33,7 +33,7 @@ import {
 } from '../features/profile-downloader';
 import {
   formatAutoSaveStatusLine,
-  getAutoSaveStatusKey,
+  getAutoSaveStatus,
   getTrackedUsersForAccount,
 } from '../shared/autosave';
 import { formatCompactDate, getActiveIgUserIdFromCookie } from '../shared/format';
@@ -162,8 +162,7 @@ export const ProfileDownloadModal: React.FC<Props> = ({
         saved?: AutoSavedStoryRecord[];
       };
       if (cancelled || !res?.ok) return;
-      const key = getAutoSaveStatusKey(normalized, ownerId || res.activeUserId);
-      setAutoSaveStatus(res.statuses?.[key] || res.statuses?.[normalized]);
+      setAutoSaveStatus(getAutoSaveStatus(res.statuses, normalized, ownerId || res.activeUserId));
       setAutoSaveRecords(Array.isArray(res.saved) ? res.saved : []);
     };
     void loadAutoSaveStatus();
