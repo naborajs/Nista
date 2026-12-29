@@ -163,4 +163,10 @@ describe('buildPageStylesCss — Chat-safe Panic Blur & IG sidebar visibility', 
     assert.equal(DEFAULT_SETTINGS.focus.autoBlurOnIdleLock, true);
     assert.equal(DEFAULT_SETTINGS.focus.panicBlurChats, true);
   });
+
+  it('uses dark translucent backing and text-shadow on the frosted volume capsule for bright-frame contrast', () => {
+    const css = buildPageStylesCss(makeFocus(), makeUx(), '/');
+    assert.match(css, /#nista-portal-volume-pop\s*\{[\s\S]*background:\s*rgba\(18,\s*18,\s*22,\s*0\.28\)/);
+    assert.match(css, /\.nista-vol-pct\s*\{[\s\S]*text-shadow:\s*0 1px 3px rgba\(0,\s*0,\s*0,\s*0\.65\)/);
+  });
 });
