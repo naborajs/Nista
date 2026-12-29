@@ -96,7 +96,22 @@ export async function getActiveUserId(): Promise<string | undefined> {
     url: 'https://www.instagram.com/',
     name: 'ds_user_id',
   });
-  return cookie?.value;
+  if (cookie?.value) return cookie.value;
+  try {
+    const all = await chrome.cookies.getAll({
+      domain: 'instagram.com',
+      name: 'ds_user_id',
+    });
+    const nowSec = Date.now() / 1000;
+    const valid = all.find(
+      (c) =>
+        Boolean(c.value) &&
+        (c.session || typeof c.expirationDate !== 'number' || c.expirationDate > nowSec),
+    );
+    return valid?.value || all.find((c) => Boolean(c.value))?.value;
+  } catch {
+    return undefined;
+  }
 }
 
 function isFallbackIdentifier(val?: string): boolean {
