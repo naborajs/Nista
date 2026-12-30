@@ -9,19 +9,19 @@
 **Works in Google Chrome, Brave, Microsoft Edge, Arc, Vivaldi & Opera (Manifest V3). 100% local-first. Zero tracking. Zero servers. Free & MIT-licensed forever.**
 
 <p>
-  <a href="https://github.com/naborajs/Nista/releases/latest"><img src="https://img.shields.io/github/v/release/naborajs/Nista?style=flat-square&color=ff4f64&label=release" alt="Nista Latest Release v1.1.0" /></a>
+  <a href="https://github.com/naborajs/Nista/releases/latest"><img src="https://img.shields.io/github/v/release/naborajs/Nista?style=flat-square&color=ff4f64&label=release" alt="Nista Latest Release v1.1.1" /></a>
   <a href="https://github.com/naborajs/Nista/releases"><img src="https://img.shields.io/github/downloads/naborajs/Nista/total?style=flat-square&color=10b981&label=downloads" alt="Total Downloads" /></a>
   <a href="https://github.com/naborajs/Nista/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/naborajs/Nista/ci.yml?branch=main&style=flat-square&label=CI" alt="CI Build Status" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/naborajs/Nista?style=flat-square&color=2a373a" alt="MIT License" /></a>
   <a href="https://github.com/naborajs/Nista/stargazers"><img src="https://img.shields.io/github/stars/naborajs/Nista?style=flat-square&color=111113" alt="GitHub Stars" /></a>
   <img src="https://img.shields.io/badge/Manifest-V3-0095f6?style=flat-square" alt="Chrome Manifest V3" />
-  <img src="https://img.shields.io/badge/Tests-67%2F67%20pass-10b981?style=flat-square" alt="67 of 67 tests passing" />
+  <img src="https://img.shields.io/badge/Tests-72%2F72%20pass-10b981?style=flat-square" alt="72 of 72 tests passing" />
 </p>
 
 <p>
-  <a href="https://github.com/naborajs/Nista/releases/latest"><strong>⬇ Direct Download (v1.1.0 .zip)</strong></a> ·
+  <a href="https://github.com/naborajs/Nista/releases/latest"><strong>⬇ Direct Download (v1.1.1 .zip)</strong></a> ·
   <a href="#quick-install-chrome--brave--edge">30-Second Setup</a> ·
-  <a href="#whats-new-in-v110">What's New in v1.1.0</a> ·
+  <a href="#whats-new-in-v111">What's New in v1.1.1</a> ·
   <a href="#complete-feature-guide">Features</a> ·
   <a href="#comparison">Comparison</a> ·
   <a href="#privacy--permissions">Privacy</a> ·
@@ -41,6 +41,7 @@ Most Instagram browser extensions are closed-source, lock downloads behind subsc
 - **Anonymous Story Viewer & Ghost DMs** — dual-layer protection (`MAIN`-world `document_start` hooks + session `declarativeNetRequest`)
 - **Standalone 2-Column Nista Vault** — Overview dashboard, **Deleted DMs grouped by chat**, **Repeat Story Viewers leaderboard**, multi-select (`Copy / JSON / CSV / Delete`), memorized preferences, Storage Inspector, and non-destructive Backup Import/Export
 - **Silent MP4 Auto-Save Stories** — per-account tracked lists, self-healing GraphQL `doc_id` learner, always saves real `.mp4` videos into organized `Nista/Stories/@username/AutoSaved/` folders with **zero Save As prompts**
+- **Background Reel Playback (YouTube-Style)** — Reels and videos keep playing when you switch tabs, minimize, or `Alt+Tab` to other desktop apps without breaking Instagram DM sync
 - **Ironclad Story Loop Lock & Single Progress Bar** — loops every slide (1st, 2nd, 3rd, even after Like/Next, plus photo-only pause) with a single clean draggable bar
 - **0 ms Screen-Share Blur Mode** — `prepaint.js` blurs Instagram **before frame 0 paints**, plus auto-blur on **screen share**, **screenshots**, and **OS lock/screensaver**
 - **Ghost-Safe `/schedule` DMs & 3-Column Story Studio** — schedule messages and publish/schedule stories directly from desktop Chromium
@@ -49,6 +50,15 @@ Most Instagram browser extensions are closed-source, lock downloads behind subsc
 > **Zero backend servers. Zero ads. Zero telemetry by default.** Your Instagram cookies, messages, and saved records never leave your browser.
 
 ---
+
+## What's New in v1.1.1
+
+See the full [CHANGELOG.md](CHANGELOG.md) for details.
+
+- **YouTube-Style Background Reel Playback:** Reels, Home videos, and Profile videos keep playing when you switch tabs, minimize, or `Alt+Tab` to another desktop app — toggle anytime in **Settings → `[APPEARANCE]` → Background Reel Playback** (default ON). Leaves `document.visibilitychange` completely native so Instagram DM sync stays intact.
+- **Strict Per-Account Auto-Save Isolation:** Retires legacy global `autoSaveStoryUsers` lists and unscoped status keys so each Instagram account only displays and checks its own tracked list and status lines.
+- **Next-Day Auto-Save Recovery & 1-Click `Allow`:** Automatically checks today's stories on startup, IG tab load, and wake; retries stale overnight GraphQL tokens; and surfaces a 1-click **`Allow`** banner when Chromium resets download folder permission after restart.
+- **5-Worker Audit Hardening:** Fixes cross-user HTML story leakage, `FormData`/NDJSON/JSON/batch GraphQL capture, Ghost Mode/Harvester video fields, DB orphan blob cleanup, modal `Escape`/busy locks, 2-click confirm resets, and light-theme/tooltip polish.
 
 ## What's New in v1.1.0
 
@@ -68,7 +78,7 @@ See the full [CHANGELOG.md](CHANGELOG.md) for details.
 
 ### Option A — Download Ready-Made Release (Recommended)
 
-1. Download **`nista-1.1.0-chrome.zip`** from [**GitHub Releases**](https://github.com/naborajs/Nista/releases/latest).
+1. Download **`nista-1.1.1-chrome.zip`** from [**GitHub Releases**](https://github.com/naborajs/Nista/releases/latest).
 2. Extract the zip to a permanent folder (e.g., `C:\Extensions\Nista` or `~/Extensions/Nista`).
 3. Open `chrome://extensions` (or `brave://extensions` / `edge://extensions`).
 4. Disable any conflicting Instagram ghost/sidebar extension so icons don't overlap.
@@ -152,7 +162,7 @@ Then load **`.output/chrome-mv3`** via **Developer mode → Load unpacked**.
 
 ## Comparison
 
-| Feature | Nista (v1.1.0) | Typical Closed-Source IG Extensions |
+| Feature | Nista (v1.1.1) | Typical Closed-Source IG Extensions |
 | :--- | :---: | :---: |
 | Open Source (MIT) & Local-First | **Yes (\$0)** | Rarely / Paid Pro |
 | Dual-Layer Ghost Stories & DMs | **Yes** | Partial |
@@ -183,7 +193,7 @@ Then load **`.output/chrome-mv3`** via **Developer mode → Load unpacked**.
 ```bash
 npm install          # Install dependencies & prepare WXT types
 npm run dev          # Hot-reload dev build
-npm test             # Run Node test suite (67/67 tests across 13 suites)
+npm test             # Run Node test suite (72/72 tests across 14 suites)
 npm run typecheck    # Strict TypeScript check
 npm run build        # Production MV3 build (.output/chrome-mv3)
 npm run zip          # Build distributable Chrome Web Store .zip
