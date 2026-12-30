@@ -85,6 +85,7 @@ export interface UxSettings {
   showInstagramSidebar: boolean;
   videoControlsEnabled: boolean;
   loopStories: boolean;
+  backgroundReelPlay: boolean;
 }
 
 export interface NistaSettings {
@@ -458,7 +459,7 @@ export type MainToIsoEvent =
     };
 
 export type IsoToMainEvent =
-  | { kind: 'settings_sync'; settings: GhostSettings; loopStories?: boolean }
+  | { kind: 'settings_sync'; settings: GhostSettings; loopStories?: boolean; backgroundReelPlay?: boolean }
   | { kind: 'allow_mark_seen'; threadId?: string; durationMs: number; reason: 'manual' | 'reply' }
   | { kind: 'allow_story_seen'; durationMs: number; reason?: 'manual' | 'like' }
   | { kind: 'request_health' }
