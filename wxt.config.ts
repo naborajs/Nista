@@ -8,7 +8,7 @@ export default defineConfig({
     short_name: 'Nista',
     description:
       'Open-source local-first Instagram Web extension: Ghost Mode (anonymous Stories, DMs, Typing, Reels history), Anti-Delete DM Vault, Auto-Save MP4 Stories, Story Looping, Single-Folder Bulk Downloader, Screen-Share Blur Mode, Scheduled DMs & Multi-Account Switcher.',
-    version: '1.1.0',
+    version: '1.1.1',
     permissions: [
       'storage',
       'unlimitedStorage',
