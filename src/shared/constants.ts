@@ -94,6 +94,7 @@ export const DEFAULT_SETTINGS: NistaSettings = {
     showInstagramSidebar: false,
     videoControlsEnabled: true,
     loopStories: true,
+    backgroundReelPlay: true,
   },
 };
 
