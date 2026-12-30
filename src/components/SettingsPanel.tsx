@@ -959,6 +959,12 @@ export const SettingsPanel: React.FC<Props> = ({
                   onChange={(v) => onUpdate({ ux: { loopStories: v } })}
                 />
                 <ToggleRow
+                  title="Background Reel Playback"
+                  info="Keeps Reels and videos playing when you switch browser tabs, minimize, or switch desktop apps — just like YouTube. Leaves Instagram DM sync untouched."
+                  value={settings.ux.backgroundReelPlay !== false}
+                  onChange={(v) => onUpdate({ ux: { backgroundReelPlay: v } })}
+                />
+                <ToggleRow
                   title="Compact Numeric Dates"
                   info="Shows localized numeric date + time with no month word or year. Click the date to copy."
                   value={settings.ux.exactDatesEnabled}
