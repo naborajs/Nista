@@ -178,6 +178,7 @@ const NistaApp: React.FC = () => {
         kind: 'settings_sync',
         settings: res.settings.ghost,
         loopStories: res.settings.ux.loopStories,
+        backgroundReelPlay: res.settings.ux.backgroundReelPlay !== false,
       });
       applyPageStyles(res.settings.focus, res.settings.ux);
       loopGuardRef.current?.updateSettings(res.settings.loopGuard);
@@ -400,6 +401,7 @@ const NistaApp: React.FC = () => {
           kind: 'settings_sync',
           settings: res.settings.ghost,
           loopStories: res.settings.ux.loopStories,
+          backgroundReelPlay: res.settings.ux.backgroundReelPlay !== false,
         });
         applyPageStyles(res.settings.focus, res.settings.ux);
       }
@@ -426,6 +428,7 @@ const NistaApp: React.FC = () => {
             kind: 'settings_sync',
             settings: next.ghost,
             loopStories: next.ux.loopStories,
+            backgroundReelPlay: next.ux.backgroundReelPlay !== false,
           });
           applyPageStyles(next.focus, next.ux);
           loopGuardRef.current?.updateSettings(next.loopGuard);
@@ -960,6 +963,7 @@ const NistaApp: React.FC = () => {
       // Stop playing Reel video/audio immediately and force a clean exit to Home
       document.querySelectorAll('video').forEach((v) => {
         try {
+          v.dataset.nistaAllowPause = '1';
           v.pause();
           v.muted = true;
         } catch {
