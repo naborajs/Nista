@@ -2,6 +2,26 @@
 
 All notable changes to **Nista** are documented in this file.
 
+## [1.1.1] — 2026-12-30
+
+Focused reliability release adding **YouTube-style Background Reel Playback**, **strict per-account Auto-Save isolation** (retiring legacy global lists & unscoped statuses), **next-day boot / folder-permission recovery**, and **5-worker audit hardening** across Ghost Mode, Harvester, modals, uploads, and Vault storage.
+
+### Background Reel Playback (Desktop)
+- **YouTube-style background audio/video playback** — Reels, Home feed videos, and Profile videos keep playing seamlessly when switching browser tabs, minimizing, or `Alt+Tab`-bing to another desktop app (default ON under **Settings → `[APPEARANCE]` → Background Reel Playback**)
+- **DM-safe pause shield** (`src/shared/background-play.ts` + `MAIN`-world `HTMLMediaElement.prototype.pause` guard + `120ms` `visibilitychange` resume safety net) — leaves `document.visibilitychange` and `document.visibilityState` completely native so Instagram Lightspeed/Comet DM sync stays intact
+- **Smart exclusions & clean exits** — excludes `/stories/`, `/direct/`, and `/accounts/`; respects manual in-tab Pause/Space, tab close (`beforeunload`/`pagehide`), detached/ended videos, and Home exit from `/reels/` (`data-nista-allow-pause`)
+
+### Auto-Save Stories & Strict Account Isolation
+- **Retires legacy global `autoSaveStoryUsers` list** on the first scoped per-account write and stops falling back to it once any account has a scoped list, preventing old pre-isolation entries from bleeding across switched accounts
+- **Strict `getAutoSaveStatus()` lookup** across Settings, Vault, Profile Download Modal, Popup, and toggle toasts; prunes stale unscoped status keys once `ownerUserId:username` entries are written
+- **Next-day restart recovery & 1-click folder `Allow`** — detects Chromium's post-restart `'prompt'` permission reset, checks stories on browser startup/IG tab load/wake, retries stale overnight GraphQL tokens (HTTP 200 `{ errors }` / `{ data: null }`), fixes a cross-user HTML story leak in `collectStoryNodesDeep`, and prevents misleading toggle toasts on errors or missing folder permission
+
+### Ghost Mode, Harvester, UI & Upload Polish
+- **Ghost Mode & Harvester hardening** — URL-encoded `FormData` capture, `text/javascript`/`for (;;);`/NDJSON/JSON/batch GraphQL support, `video_resources`/`playable_url*` extraction, Relay `viewers.edges`, normalized `storyId` dedupe, `ownerUserId` on initial viewer inserts, and orphan media blob cleanup
+- **Modal & theme polish** — `Escape` close & busy locks across Story Studio, Profile Download, Schedule DM, Download Menu, and Lightbox; 2-click confirm cache/log resets in Settings & Vault; `?` tooltip clipping fix; light-theme & volume-capsule contrast polish
+
+---
+
 ## [1.1.0] — 2026-12-29
 
 Major upgrade focused on the **standalone 2-column Nista Vault Command Center**, **0 ms Screen-Share Blur Mode**, **silent MP4 Auto-Save Stories**, **ironclad Story looping & single progress bar**, **single-folder bulk downloads**, and **2026 Instagram Web Create Post** support.
