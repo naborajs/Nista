@@ -1,3 +1,4 @@
+import { shouldBlockBackgroundPause, isBackgroundPlayEligibleRoute } from '../shared/background-play';
 import { buildStoryGqlTemplateFromRequest } from '../shared/autosave';
 import { emitMainToIso, onIsoToMain } from '../shared/bridge';
 import { DEFAULT_SETTINGS } from '../shared/constants';
@@ -24,6 +25,7 @@ export default defineContentScript({
 
     let settings: GhostSettings = structuredClone(DEFAULT_SETTINGS.ghost);
     let loopStories = true;
+    let backgroundReelPlay = true;
     const allowTokens = new Map<string, { expiresAt: number; reason: 'manual' | 'reply' }>();
     let allowStorySeenUntil = 0;
     let allowStorySeenReason: 'manual' | 'like' = 'manual';
@@ -482,6 +484,7 @@ export default defineContentScript({
       if (msg.kind === 'settings_sync') {
         settings = msg.settings;
         if (typeof msg.loopStories === 'boolean') loopStories = msg.loopStories;
+        if (typeof msg.backgroundReelPlay === 'boolean') backgroundReelPlay = msg.backgroundReelPlay;
         reportHealth();
       } else if (msg.kind === 'allow_mark_seen') {
         grantAllowToken(msg.threadId, msg.durationMs, msg.reason);
@@ -1129,6 +1132,124 @@ export default defineContentScript({
       }, 50);
     } catch {
       // Never break host page
+    }
+
+    // ─── 8. Background Reel Playback Shield (YouTube-style tab/app switch) ─────
+    // Suppresses Instagram's automatic video.pause() when switching tabs, minimizing,
+    // or Alt+Tabbing on desktop — WITHOUT touching document.visibilitychange so
+    // Instagram's Lightspeed/Comet DM sync stays 100% intact.
+    try {
+      const nativePause = HTMLMediaElement.prototype.pause;
+      const nativePlay = HTMLMediaElement.prototype.play;
+      let lastBlurAt: number | null = null;
+      let lastUserGestureAt: number | null = null;
+      let isPageUnloading = false;
+      let lastPlayingVideo: HTMLVideoElement | null = null;
+      const userPausedVideos = new WeakSet<HTMLVideoElement>();
+
+      window.addEventListener(
+        'blur',
+        () => {
+          lastBlurAt = Date.now();
+        },
+        true,
+      );
+      window.addEventListener(
+        'focus',
+        () => {
+          lastBlurAt = null;
+        },
+        true,
+      );
+      for (const gestureEvt of ['pointerdown', 'keydown'] as const) {
+        window.addEventListener(
+          gestureEvt,
+          () => {
+            lastUserGestureAt = Date.now();
+          },
+          true,
+        );
+      }
+      window.addEventListener('beforeunload', () => {
+        isPageUnloading = true;
+      });
+      window.addEventListener('pagehide', () => {
+        isPageUnloading = true;
+      });
+      window.addEventListener('pageshow', () => {
+        isPageUnloading = false;
+      });
+
+      window.addEventListener(
+        'playing',
+        (e: Event) => {
+          const t = e.target;
+          if (!(t instanceof HTMLVideoElement)) return;
+          if (t.closest('#nista-shadow-root-host')) return;
+          if (!isBackgroundPlayEligibleRoute(location.pathname)) return;
+          userPausedVideos.delete(t);
+          lastPlayingVideo = t;
+        },
+        true,
+      );
+
+      HTMLMediaElement.prototype.pause = function (this: HTMLMediaElement) {
+        const now = Date.now();
+        const isVideo = this instanceof HTMLVideoElement;
+        const block =
+          isVideo &&
+          !this.closest('#nista-shadow-root-host') &&
+          shouldBlockBackgroundPause({
+            enabled: backgroundReelPlay,
+            pathname: location.pathname,
+            isVideo,
+            isConnected: this.isConnected,
+            isPaused: this.paused,
+            isEnded: this.ended,
+            readyState: this.readyState,
+            allowPauseAttr: this.dataset?.nistaAllowPause === '1',
+            isPageUnloading,
+            isTabHidden: document.hidden,
+            msSinceWindowBlur: lastBlurAt === null ? null : now - lastBlurAt,
+            msSinceUserGesture: lastUserGestureAt === null ? null : now - lastUserGestureAt,
+          });
+        if (block) {
+          return;
+        }
+        if (isVideo) {
+          userPausedVideos.add(this);
+          if (this === lastPlayingVideo) lastPlayingVideo = null;
+        }
+        return nativePause.call(this);
+      };
+
+      // Safety net: if Instagram pauses the active Reel right after visibilitychange
+      // via an internal path, resume it once cleanly (still never mutating visibilityState).
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden || !backgroundReelPlay || isPageUnloading) return;
+        const target = lastPlayingVideo;
+        if (!target || !target.isConnected || target.ended || userPausedVideos.has(target)) return;
+        if (target.dataset?.nistaAllowPause === '1') return;
+        if (!isBackgroundPlayEligibleRoute(location.pathname)) return;
+        window.setTimeout(() => {
+          if (
+            !document.hidden ||
+            !backgroundReelPlay ||
+            isPageUnloading ||
+            !target.isConnected ||
+            target.ended ||
+            userPausedVideos.has(target) ||
+            target.dataset?.nistaAllowPause === '1'
+          ) {
+            return;
+          }
+          if (target.paused) {
+            void nativePlay.call(target).catch(() => {});
+          }
+        }, 120);
+      });
+    } catch {
+      // Never break host media playback
     }
 
     reportHealth();
